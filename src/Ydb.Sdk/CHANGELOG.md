@@ -1,3 +1,6 @@
+- **Breaking Change** ADO.NET: caller-cancelled mid-stream `ReadAsync` and `NextResultAsync` operations now throw
+  `OperationCanceledException` instead of `YdbException` with `StatusCode.ClientTransportCancelled`.
+
 ## v0.38.1
 
 - Fix ADO.NET: the default `ydb.query.session.pool.name` metric attribute no longer contains the password from the
@@ -9,6 +12,9 @@
 
 ## v0.38.0
 
+- Feat ADO.NET: `YdbDataReader.RecordsAffected` returns the server's affected-row count for `ExecuteNonQuery`
+  and for readers from `YdbCommand.CollectAffectedRows`; it used to always return `-1`. The count is the sum of
+  logical base-table rows the server reports; it is `-1` when the server reports none.
 - Fix ADO.NET: connection validation rejects only explicitly closed connections and lets operations
   on broken sessions follow normal execution without reopening them.
 - Feat Topic Reader metrics: add the `topic` attribute to `ydb.topic.reader.commit_offset.lag.max`, reporting the maximum
@@ -21,6 +27,8 @@
   `Contains` find it by any of the three forms.
 - Fix ADO.NET: `YdbDataReader.GetOrdinal` falls back to a case-insensitive match when no column name matches exactly,
   as `IDataRecord.GetOrdinal` specifies; it used to throw `IndexOutOfRangeException`.
+- Fix ADO.NET: `CommandBehavior.CloseConnection` closes the connection when the `YdbDataReader` is closed; the
+  behavior used to be ignored.
 - **Breaking Change** ADO.NET: renamed `StatusCode.ClientCancelled` to `StatusCode.StreamCancelled` for closing an
   unfinished query stream; this status is never retried. Renamed the corresponding `ydb.query.session.closed` reason
   from `client_cancelled` to `stream_cancelled`.
