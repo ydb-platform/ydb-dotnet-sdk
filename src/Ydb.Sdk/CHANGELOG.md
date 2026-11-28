@@ -1,3 +1,6 @@
+- **Breaking Change** ADO.NET: caller-cancelled mid-stream `ReadAsync` and `NextResultAsync` operations now throw
+  `OperationCanceledException` instead of `YdbException` with `StatusCode.ClientTransportCancelled`.
+
 ## v0.38.1
 
 - Fix ADO.NET: the default `ydb.query.session.pool.name` metric attribute no longer contains the password from the
