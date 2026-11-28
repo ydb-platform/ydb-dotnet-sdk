@@ -230,37 +230,17 @@ public class YdbDataReaderTests(YdbSelectValueFixture fixture) : DataReaderTestB
         base.GetTextReader_returns_empty_for_null_String();
     }
 
-#pragma warning disable xUnit1004
-    [Fact(Skip = "Not supported GetSchemaTable")]
-#pragma warning restore xUnit1004
-    public override void GetColumnSchema_is_empty_after_Delete()
-    {
-        base.GetColumnSchema_is_empty_after_Delete();
-    }
+    [Fact]
+    public override void GetColumnSchema_is_empty_after_Delete() => base.GetColumnSchema_is_empty_after_Delete();
 
-#pragma warning disable xUnit1004
-    [Fact(Skip = "Not supported GetSchemaTable")]
-#pragma warning restore xUnit1004
-    public override void GetColumnSchema_ColumnName()
-    {
-        base.GetColumnSchema_ColumnName();
-    }
+    [Fact]
+    public override void GetColumnSchema_ColumnName() => base.GetColumnSchema_ColumnName();
 
-#pragma warning disable xUnit1004
-    [Fact(Skip = "Not supported GetSchemaTable")]
-#pragma warning restore xUnit1004
-    public override void GetColumnSchema_DataType()
-    {
-        base.GetColumnSchema_DataType();
-    }
+    [Fact]
+    public override void GetColumnSchema_DataType() => base.GetColumnSchema_DataType();
 
-#pragma warning disable xUnit1004
-    [Fact(Skip = "Not supported GetSchemaTable")]
-#pragma warning restore xUnit1004
-    public override void GetColumnSchema_DataTypeName()
-    {
-        base.GetColumnSchema_DataTypeName();
-    }
+    [Fact]
+    public override void GetColumnSchema_DataTypeName() => base.GetColumnSchema_DataTypeName();
 
 #pragma warning disable xUnit1004
     [Fact(Skip = "Not supported GetSchemaTable")]

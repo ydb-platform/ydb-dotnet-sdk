@@ -1,3 +1,9 @@
+## Unreleased
+
+### Added
+
+- `YdbDataReader` now implements `IDbColumnSchemaGenerator`, enabling `DbDataReaderExtensions.GetColumnSchema()` without `GetSchemaTable()`. Populates `ColumnName`, `DataType`, and `DataTypeName`. (#468, #469, #470)
+
 ## v0.38.1
 
 - Fix ADO.NET: the default `ydb.query.session.pool.name` metric attribute no longer contains the password from the

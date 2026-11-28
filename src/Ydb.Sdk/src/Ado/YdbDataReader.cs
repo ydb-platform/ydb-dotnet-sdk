@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Text.Json;
@@ -19,7 +20,7 @@ namespace Ydb.Sdk.Ado;
 /// The reader is optimized for YDB-specific data types and provides access to YDB-specific functionality.
 /// </remarks>
 // ReSharper disable once SwitchExpressionHandlesSomeKnownEnumValuesWithExceptionInDefault
-public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord>
+public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord>, IDbColumnSchemaGenerator
 {
     private const string OperationName = "ExecuteQuery";
 
@@ -922,6 +923,28 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
     }
 
     private Type GetColumnType(int ordinal) => ReaderMetadata.GetColumn(ordinal).Type;
+
+    /// <summary>
+    /// Returns the column schema for the current result set.
+    /// Implements <see cref="IDbColumnSchemaGenerator"/> so that
+    /// <see cref="DbDataReaderExtensions.GetColumnSchema(DbDataReader)"/>
+    /// works without falling back to the unsupported <see cref="DbDataReader.GetSchemaTable"/>.
+    /// </summary>
+    public ReadOnlyCollection<DbColumn> GetColumnSchema()
+    {
+        var columns = new DbColumn[FieldCount];
+        for (var i = 0; i < FieldCount; i++)
+        {
+            columns[i] = new YdbDbColumn(
+                ordinal: i,
+                name: GetName(i),
+                fieldType: GetFieldType(i),
+                dataTypeName: GetDataTypeName(i)
+            );
+        }
+
+        return new ReadOnlyCollection<DbColumn>(columns);
+    }
 
     private Ydb.Value GetPrimitiveValue(Type.Types.PrimitiveTypeId primitiveTypeId, int ordinal)
     {
