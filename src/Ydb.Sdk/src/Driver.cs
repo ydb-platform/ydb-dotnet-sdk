@@ -26,8 +26,6 @@ internal sealed class Driver : BaseDriver
     private static readonly YdbRetryPolicyExecutor DiscoveryRetryPolicy =
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Driver.Initialize");
 
-    private static readonly TimeSpan LongPollMinInterval = TimeSpan.FromMilliseconds(250);
-
     private readonly EndpointPool _endpointPool;
     private readonly EndpointLocalDcDetector _endpointLocalDcDetector;
 
@@ -195,8 +193,6 @@ internal sealed class Driver : BaseDriver
         {
             while (true)
             {
-                await Task.Delay(LongPollMinInterval, cancellationToken).ConfigureAwait(false);
-
                 var resultProto = await ListEndpoints(
                     snapshotHash,
                     Config.EndpointDiscoveryInterval,
