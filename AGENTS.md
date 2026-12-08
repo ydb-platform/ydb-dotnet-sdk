@@ -251,7 +251,7 @@ dotnet test src/EFCore.Ydb/test/EntityFrameworkCore.Ydb.FunctionalTests/ -f net9
 ```
 
 - ADO tests read the connection string from `YDB_TEST_DB`, default
-  `Host=localhost;Port=2136;Database=local;MaxPoolSize=10` (`Ydb.Sdk.Ado.Tests/Utils/TestUtils.cs`).
+  `Host=localhost;Port=2136;Database=/local;MaxPoolSize=10` (`Ydb.Sdk.Ado.Tests/Utils/TestUtils.cs`).
 - Proxy tests in `Ydb.Sdk.Ado.Tests` additionally need a squid proxy on `:3128`
   (config in `Ydb.Sdk.Ado.Tests/Proxy/`; see `tests.yml` for the exact `docker run`).
 - `Ydb.Sdk.Ado.Benchmarks` and `Ydb.Sdk.Ado.Stress.Loader` are executables, not test suites.
