@@ -84,9 +84,12 @@ internal sealed class Driver : BaseDriver
 
     private async void OnDiscoveryTimer(object? state)
     {
+        // A long polling timeout means no changes, the request is repeated at once
+        var delay = TimeSpan.Zero;
         try
         {
             await DiscoverEndpoints().ConfigureAwait(false);
+            delay = NextDiscoveryDelay;
         }
         catch (Exception) when (_disposeCts.IsCancellationRequested)
         {
@@ -99,17 +102,19 @@ internal sealed class Driver : BaseDriver
         catch (YdbException e)
         {
             _snapshotHash = ByteString.Empty;
+            delay = Config.EndpointDiscoveryInterval;
             Logger.LogWarning(e, "Error during endpoint discovery");
         }
         catch (Exception e)
         {
             _snapshotHash = ByteString.Empty;
+            delay = Config.EndpointDiscoveryInterval;
             Logger.LogError(e, "Unexpected exception during grpc channel pool periodic check");
         }
 
         try
         {
-            _discoveryTimer?.Change(NextDiscoveryDelay, Timeout.InfiniteTimeSpan);
+            _discoveryTimer?.Change(delay, Timeout.InfiniteTimeSpan);
         }
         catch (ObjectDisposedException)
         {
