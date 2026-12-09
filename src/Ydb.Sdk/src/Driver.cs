@@ -33,7 +33,7 @@ internal sealed class Driver : BaseDriver
     private readonly CancellationTokenSource _disposeCts = new();
 
     private volatile Timer? _discoveryTimer;
-    private volatile ByteString _snapshotHash = ByteString.Empty;
+    private ByteString _snapshotHash = ByteString.Empty;
 
     /// <summary>
     /// Initializes a new instance of the Driver class.
