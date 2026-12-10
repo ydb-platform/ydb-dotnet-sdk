@@ -98,6 +98,7 @@ internal class DriverConfig
     public IWebProxy? Proxy { get; init; }
 
     internal X509Certificate2Collection CustomServerCertificates { get; } = [];
+    internal HttpMessageHandler? HttpHandler { get; init; }
     internal EndpointInfo EndpointInfo { get; }
 
     /// <summary>

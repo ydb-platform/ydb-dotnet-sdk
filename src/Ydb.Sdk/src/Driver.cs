@@ -35,6 +35,7 @@ internal sealed class Driver : BaseDriver
     private readonly CancellationTokenSource _disposeCts = new();
 
     private volatile Timer? _discoveryTimer;
+    private CancellationTokenSource? _requestCts;
     private ByteString _snapshotHash = ByteString.Empty;
 
     /// <summary>
@@ -152,8 +153,22 @@ internal sealed class Driver : BaseDriver
     {
         Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
 
-        // Reset timer to trigger discovery sooner, ensuring single-threaded execution through timer callback
         _snapshotHash = ByteString.Empty;
+        try
+        {
+            if (_requestCts is { } requestCts)
+            {
+                // The running discovery repeats itself as a full request, so no second timer callback is started
+                requestCts.Cancel();
+                return;
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // the request has just finished
+        }
+
+        // Reset timer to trigger discovery sooner, ensuring single-threaded execution through timer callback
         _discoveryTimer?.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
@@ -172,6 +187,8 @@ internal sealed class Driver : BaseDriver
 
     private async Task DiscoverEndpoints()
     {
+        using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+        _requestCts = requestCts;
         try
         {
             using var channel = GrpcChannelFactory.CreateChannel(Config.Endpoint);
@@ -182,7 +199,7 @@ internal sealed class Driver : BaseDriver
             var grpcSettings = new GrpcRequestSettings
             {
                 TransportTimeout = _snapshotHash.IsEmpty ? DiscoveryTimeout : DiscoveryInterval,
-                CancellationToken = _disposeCts.Token
+                CancellationToken = requestCts.Token
             };
 
             var options = await GetCallOptions(grpcSettings, Config.EndpointInfo).ConfigureAwait(false);
@@ -254,9 +271,12 @@ internal sealed class Driver : BaseDriver
 
             _snapshotHash = resultProto.SnapshotHash;
         }
-        catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !_snapshotHash.IsEmpty)
+        catch (RpcException e) when (!_disposeCts.IsCancellationRequested &&
+                                     (requestCts.IsCancellationRequested ||
+                                      (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded &&
+                                       !_snapshotHash.IsEmpty)))
         {
-            Logger.LogDebug("Endpoint discovery long polling finished without changes");
+            Logger.LogDebug("Endpoint discovery finished with {StatusCode}, running a full discovery", e.StatusCode);
 
             // A full request restores the endpoints pessimized during the long poll
             _snapshotHash = ByteString.Empty;
@@ -265,6 +285,10 @@ internal sealed class Driver : BaseDriver
         catch (RpcException e)
         {
             throw new YdbException(e);
+        }
+        finally
+        {
+            _requestCts = null;
         }
     }
 }

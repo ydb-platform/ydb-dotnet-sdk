@@ -113,7 +113,7 @@ internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
         // https://github.com/grpc/grpc-dotnet/issues/2312#issuecomment-1790661801
         httpHandler.Properties["__GrpcLoadBalancingDisabled"] = true;
 
-        channelOptions.HttpHandler = httpHandler;
+        channelOptions.HttpHandler = _config.HttpHandler ?? httpHandler;
 
         if (ServerCertificates.Count == 0)
         {
