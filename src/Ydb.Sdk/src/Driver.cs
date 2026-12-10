@@ -30,7 +30,6 @@ internal sealed class Driver : BaseDriver
 
     private readonly EndpointPool _endpointPool;
     private readonly EndpointLocalDcDetector _endpointLocalDcDetector;
-    private readonly CancellationTokenSource _disposeCts = new();
 
     private volatile Timer? _discoveryTimer;
     private ByteString _snapshotHash = ByteString.Empty;
@@ -88,7 +87,7 @@ internal sealed class Driver : BaseDriver
         {
             await DiscoverEndpoints().ConfigureAwait(false);
         }
-        catch (Exception) when (_disposeCts.IsCancellationRequested)
+        catch (Exception) when (IsDisposed)
         {
             return;
         }
@@ -169,8 +168,6 @@ internal sealed class Driver : BaseDriver
     /// </summary>
     protected override async ValueTask DisposeAsyncCore()
     {
-        await _disposeCts.CancelAsync().ConfigureAwait(false);
-
         if (_discoveryTimer != null)
         {
             await _discoveryTimer.DisposeAsync().ConfigureAwait(false);
@@ -191,8 +188,7 @@ internal sealed class Driver : BaseDriver
             {
                 TransportTimeout = snapshotHash.IsEmpty
                     ? Config.EndpointDiscoveryTimeout
-                    : Config.EndpointDiscoveryInterval,
-                CancellationToken = _disposeCts.Token
+                    : Config.EndpointDiscoveryInterval
             };
 
             var options = await GetCallOptions(grpcSettings, Config.EndpointInfo).ConfigureAwait(false);
