@@ -89,11 +89,9 @@ internal sealed class Driver : BaseDriver
         {
             await DiscoverEndpoints().ConfigureAwait(false);
         }
-        catch (YdbException e) when
-            ((e.Code == StatusCode.ClientTransportTimeout && !_snapshotHash.IsEmpty) ||
-             e.Code == StatusCode.ClientTransportCancelled)
+        catch (YdbException e) when (e.Code == StatusCode.ClientTransportCancelled)
         {
-            Logger.LogDebug("Endpoint discovery long polling finished without changes");
+            Logger.LogDebug("Endpoint discovery is cancelled");
         }
         catch (Exception e)
         {
@@ -251,6 +249,14 @@ internal sealed class Driver : BaseDriver
             )).ConfigureAwait(false);
 
             _snapshotHash = resultProto.SnapshotHash;
+        }
+        catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !_snapshotHash.IsEmpty)
+        {
+            Logger.LogDebug("Endpoint discovery long polling finished without changes");
+
+            // A full request restores the endpoints pessimized during the long poll
+            _snapshotHash = ByteString.Empty;
+            await DiscoverEndpoints().ConfigureAwait(false);
         }
         catch (RpcException e)
         {
