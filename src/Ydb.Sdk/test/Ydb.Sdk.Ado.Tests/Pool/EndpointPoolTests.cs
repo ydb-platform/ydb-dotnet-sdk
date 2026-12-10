@@ -115,49 +115,6 @@ public class EndpointPoolTests
         }
 
         [Fact]
-        public void ResetPessimization_WhenPessimizedMajorityNodes_ReturnAllEndpoints()
-        {
-            Assert.False(_endpointPool.PessimizeEndpoint(_endpointSettingsList[0]));
-            Assert.False(_endpointPool.PessimizeEndpoint(_endpointSettingsList[4]));
-            Assert.True(_endpointPool.PessimizeEndpoint(_endpointSettingsList[1]));
-
-            _endpointPool.ResetPessimization();
-
-            var endpoints = new HashSet<string>();
-            for (var i = 0; i < _endpointSettingsList.Count; i++)
-            {
-                _mockRandom.Setup(random => random.Next(_endpointSettingsList.Count)).Returns(i);
-                endpoints.Add(_endpointPool.GetEndpoint().Endpoint);
-            }
-
-            Assert.Equal(_endpointSettingsList.Select(endpoint => endpoint.Endpoint).ToHashSet(), endpoints);
-        }
-
-        [Fact]
-        public void ResetPessimization_WhenPreferredLocationSpecified_KeepsNonPreferredEndpointsPessimized()
-        {
-            var endpoints = new List<EndpointInfo>
-            {
-                new(1, false, "n1.ydb.tech", 2136, "MAN"),
-                new(2, true, "n2.ydb.tech", 2135, "SAS"),
-                new(3, false, "n3.ydb.tech", 2136, "SAS")
-            };
-            _endpointPool.Reset(endpoints, "SAS");
-            _endpointPool.PessimizeEndpoint(endpoints[1]);
-
-            _endpointPool.ResetPessimization();
-
-            var preferredEndpoints = new HashSet<string>();
-            for (var i = 0; i < 2; i++)
-            {
-                _mockRandom.Setup(random => random.Next(2)).Returns(i);
-                preferredEndpoints.Add(_endpointPool.GetEndpoint().Endpoint);
-            }
-
-            Assert.Equal(["https://n2.ydb.tech:2135", "http://n3.ydb.tech:2136"], preferredEndpoints);
-        }
-
-        [Fact]
         public void PessimizeByNodeId_WhenUnknownNode_ReturnsFalse() =>
             Assert.False(_endpointPool.PessimizeByNodeId(999));
 

@@ -36,6 +36,7 @@ internal sealed class Driver : BaseDriver
 
     private volatile Timer? _discoveryTimer;
     private ByteString _snapshotHash = ByteString.Empty;
+    private ListEndpointsResult? _lastResult;
 
     /// <summary>
     /// Initializes a new instance of the Driver class.
@@ -150,11 +151,11 @@ internal sealed class Driver : BaseDriver
 
     private void ScheduleRediscoveryIfDegraded()
     {
-        if (!_snapshotHash.IsEmpty)
+        // Long polling keeps the endpoints up to date, so the last response is applied again
+        if (!_snapshotHash.IsEmpty && _lastResult is { } lastResult)
         {
-            // Long polling keeps the endpoints up to date, so a new discovery would return the same endpoints
-            Logger.LogInformation("Too many pessimized endpoints, reset endpoint pessimization.");
-            _endpointPool.ResetPessimization();
+            Logger.LogInformation("Too many pessimized endpoints, reset endpoints from the last discovery.");
+            _ = ApplyEndpoints(lastResult);
             return;
         }
 
@@ -206,71 +207,78 @@ internal sealed class Driver : BaseDriver
             }
 
             var resultProto = operation.Result.Unpack<ListEndpointsResult>();
-            var discoveredEndpoints = resultProto.Endpoints.Select(infoProto =>
-                new EndpointInfo(infoProto.NodeId, infoProto.Ssl, infoProto.Address, infoProto.Port, infoProto.Location)
-            ).ToImmutableList();
+            await ApplyEndpoints(resultProto).ConfigureAwait(false);
 
-            string? preferredLocation = null;
-            if (Config.EnablePreferNearestDcBalancing)
-            {
-                try
-                {
-                    using var nearestDcCts = new CancellationTokenSource(Config.ConnectTimeout);
-                    var detectedLocation = await _endpointLocalDcDetector.DetectNearestLocationDc(
-                        discoveredEndpoints,
-                        nearestDcCts.Token
-                    ).ConfigureAwait(false);
-
-                    if (!string.IsNullOrEmpty(detectedLocation))
-                    {
-                        preferredLocation = detectedLocation;
-                        Logger.LogInformation(
-                            "Detected nearest DC via TCP latency: {DetectedLocation} (server reported: {SelfLocation})",
-                            detectedLocation,
-                            resultProto.SelfLocation
-                        );
-                    }
-                    else
-                    {
-                        Logger.LogWarning(
-                            "Failed to detect nearest DC via TCP latency, no preferred location will be used"
-                        );
-                    }
-                }
-                catch (Exception e)
-                {
-                    Logger.LogWarning(
-                        e,
-                        "Failed to detect nearest DC via TCP latency, no preferred location will be used"
-                    );
-                }
-            }
-
-            Logger.LogDebug(
-                "Successfully discovered endpoints: {EndpointsCount}, self location: {SelfLocation}, preferred location: {PreferredLocation}, sdk version: {YdbSdkVersion}",
-                resultProto.Endpoints.Count,
-                resultProto.SelfLocation,
-                preferredLocation ?? "<disabled>",
-                YdbSdkVersion.Value
-            );
-
-            await ChannelPool.RemoveChannels(_endpointPool.Reset(
-                discoveredEndpoints,
-                preferredLocation
-            )).ConfigureAwait(false);
-
+            _lastResult = resultProto;
             _snapshotHash = resultProto.SnapshotHash;
         }
         catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !_snapshotHash.IsEmpty)
         {
             Logger.LogDebug("Endpoint discovery long polling finished without changes");
 
-            // The endpoints are up to date, so the endpoints pessimized during the long poll are restored
-            _endpointPool.ResetPessimization();
+            // The endpoints are up to date, so the last response is applied again to measure the nearest DC
+            // and restore the endpoints pessimized during the long poll
+            await ApplyEndpoints(_lastResult!).ConfigureAwait(false);
         }
         catch (RpcException e)
         {
             throw new YdbException(e);
         }
+    }
+
+    private async Task ApplyEndpoints(ListEndpointsResult resultProto)
+    {
+        var discoveredEndpoints = resultProto.Endpoints.Select(infoProto =>
+            new EndpointInfo(infoProto.NodeId, infoProto.Ssl, infoProto.Address, infoProto.Port, infoProto.Location)
+        ).ToImmutableList();
+
+        string? preferredLocation = null;
+        if (Config.EnablePreferNearestDcBalancing)
+        {
+            try
+            {
+                using var nearestDcCts = new CancellationTokenSource(Config.ConnectTimeout);
+                var detectedLocation = await _endpointLocalDcDetector.DetectNearestLocationDc(
+                    discoveredEndpoints,
+                    nearestDcCts.Token
+                ).ConfigureAwait(false);
+
+                if (!string.IsNullOrEmpty(detectedLocation))
+                {
+                    preferredLocation = detectedLocation;
+                    Logger.LogInformation(
+                        "Detected nearest DC via TCP latency: {DetectedLocation} (server reported: {SelfLocation})",
+                        detectedLocation,
+                        resultProto.SelfLocation
+                    );
+                }
+                else
+                {
+                    Logger.LogWarning(
+                        "Failed to detect nearest DC via TCP latency, no preferred location will be used"
+                    );
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.LogWarning(
+                    e,
+                    "Failed to detect nearest DC via TCP latency, no preferred location will be used"
+                );
+            }
+        }
+
+        Logger.LogDebug(
+            "Successfully discovered endpoints: {EndpointsCount}, self location: {SelfLocation}, preferred location: {PreferredLocation}, sdk version: {YdbSdkVersion}",
+            resultProto.Endpoints.Count,
+            resultProto.SelfLocation,
+            preferredLocation ?? "<disabled>",
+            YdbSdkVersion.Value
+        );
+
+        await ChannelPool.RemoveChannels(_endpointPool.Reset(
+            discoveredEndpoints,
+            preferredLocation
+        )).ConfigureAwait(false);
     }
 }
