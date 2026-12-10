@@ -27,6 +27,7 @@ internal sealed class Driver : BaseDriver
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Driver.Initialize");
 
     private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan DiscoveryTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan LongPollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly EndpointPool _endpointPool;
@@ -89,7 +90,7 @@ internal sealed class Driver : BaseDriver
         {
             await DiscoverEndpoints().ConfigureAwait(false);
         }
-        catch (YdbException e) when (e.Code == StatusCode.ClientTransportCancelled)
+        catch (Exception) when (_disposeCts.IsCancellationRequested)
         {
             Logger.LogDebug("Endpoint discovery is cancelled");
         }
@@ -179,7 +180,10 @@ internal sealed class Driver : BaseDriver
 
             var request = new ListEndpointsRequest { Database = Config.Database, SnapshotHash = _snapshotHash };
             var grpcSettings = new GrpcRequestSettings
-                { TransportTimeout = DiscoveryInterval, CancellationToken = _disposeCts.Token };
+            {
+                TransportTimeout = _snapshotHash.IsEmpty ? DiscoveryTimeout : DiscoveryInterval,
+                CancellationToken = _disposeCts.Token
+            };
 
             var options = await GetCallOptions(grpcSettings, Config.EndpointInfo).ConfigureAwait(false);
             // Observability adoption is reported only on Discovery; regular RPCs keep the base header.
