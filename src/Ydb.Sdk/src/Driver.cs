@@ -204,7 +204,9 @@ internal sealed class Driver : BaseDriver
 
             _lastResult = resultProto;
             // The same hash means that the server didn't wait for changes, the periodic discovery is used
-            _snapshotHash = resultProto.SnapshotHash.Equals(_snapshotHash) ? ByteString.Empty : resultProto.SnapshotHash;
+            _snapshotHash = resultProto.SnapshotHash.Equals(_snapshotHash)
+                ? ByteString.Empty
+                : resultProto.SnapshotHash;
         }
         catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !_snapshotHash.IsEmpty)
         {
