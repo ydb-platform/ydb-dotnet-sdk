@@ -90,8 +90,8 @@ internal sealed class Driver : BaseDriver
             await DiscoverEndpoints().ConfigureAwait(false);
         }
         catch (YdbException e) when
-            (e.Code is StatusCode.ClientTransportTimeout or StatusCode.ClientTransportCancelled &&
-             !_snapshotHash.IsEmpty)
+            ((e.Code == StatusCode.ClientTransportTimeout && !_snapshotHash.IsEmpty) ||
+             e.Code == StatusCode.ClientTransportCancelled)
         {
             Logger.LogDebug("Endpoint discovery long polling finished without changes");
         }
