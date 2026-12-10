@@ -105,13 +105,13 @@ public class DriverDiscoveryTests
 
             var listEndpointsResponse = new ListEndpointsResponse
             {
-                Operation = new Ydb.Operations.Operation
+                Operation = new Operations.Operation
                 {
                     Ready = true,
                     Status = StatusIds.Types.StatusCode.Success,
                     Result = Any.Pack(new ListEndpointsResult
                     {
-                        Endpoints = { new Discovery.EndpointInfo { Address = "localhost", Port = 2136, NodeId = 1 } },
+                        Endpoints = { new EndpointInfo { Address = "localhost", Port = 2136, NodeId = 1 } },
                         SnapshotHash = ByteString.CopyFromUtf8(snapshotHash)
                     })
                 }
