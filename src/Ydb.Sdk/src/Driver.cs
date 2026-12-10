@@ -26,6 +26,7 @@ internal sealed class Driver : BaseDriver
     private static readonly YdbRetryPolicyExecutor DiscoveryRetryPolicy =
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Driver.Initialize");
 
+    private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan LongPollMinInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly EndpointPool _endpointPool;
@@ -113,7 +114,7 @@ internal sealed class Driver : BaseDriver
 
     // With a snapshot hash the next request waits for changes on the server
     private TimeSpan NextDiscoveryDelay =>
-        _snapshotHash.IsEmpty ? Config.EndpointDiscoveryInterval : LongPollMinInterval;
+        _snapshotHash.IsEmpty ? DiscoveryInterval : LongPollMinInterval;
 
     protected override EndpointInfo GetEndpoint(long nodeId) => _endpointPool.GetEndpoint(nodeId);
 
@@ -179,12 +180,7 @@ internal sealed class Driver : BaseDriver
 
             var snapshotHash = _snapshotHash;
             var request = new ListEndpointsRequest { Database = Config.Database, SnapshotHash = snapshotHash };
-            var grpcSettings = new GrpcRequestSettings
-            {
-                TransportTimeout = snapshotHash.IsEmpty
-                    ? Config.EndpointDiscoveryTimeout
-                    : Config.EndpointDiscoveryInterval
-            };
+            var grpcSettings = new GrpcRequestSettings { TransportTimeout = DiscoveryInterval };
 
             var options = await GetCallOptions(grpcSettings, Config.EndpointInfo).ConfigureAwait(false);
             // Observability adoption is reported only on Discovery; regular RPCs keep the base header.

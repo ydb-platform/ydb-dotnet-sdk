@@ -98,8 +98,6 @@ internal class DriverConfig
     public IWebProxy? Proxy { get; init; }
 
     internal X509Certificate2Collection CustomServerCertificates { get; } = [];
-    internal TimeSpan EndpointDiscoveryInterval = TimeSpan.FromMinutes(1);
-    internal TimeSpan EndpointDiscoveryTimeout = TimeSpan.FromSeconds(10);
     internal EndpointInfo EndpointInfo { get; }
 
     /// <summary>
