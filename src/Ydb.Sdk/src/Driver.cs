@@ -35,7 +35,7 @@ internal sealed class Driver : BaseDriver
     private readonly CancellationTokenSource _disposeCts = new();
 
     private volatile Timer? _discoveryTimer;
-    private volatile bool _longPolling;
+    private ByteString _snapshotHash = ByteString.Empty;
 
     /// <summary>
     /// Initializes a new instance of the Driver class.
@@ -79,10 +79,8 @@ internal sealed class Driver : BaseDriver
 
         await DiscoveryRetryPolicy.ExecuteAsync(async _ =>
         {
-            var snapshotHash = await DiscoverEndpoints(ByteString.Empty).ConfigureAwait(false);
-            _longPolling = !snapshotHash.IsEmpty;
-            _discoveryTimer = new Timer(OnDiscoveryTimer, null,
-                _longPolling ? LongPollInterval : DiscoveryInterval, Timeout.InfiniteTimeSpan);
+            await DiscoverEndpoints().ConfigureAwait(false);
+            _discoveryTimer = new Timer(OnDiscoveryTimer, null, NextDiscoveryDelay, Timeout.InfiniteTimeSpan);
         }).ConfigureAwait(false);
     }
 
@@ -90,14 +88,7 @@ internal sealed class Driver : BaseDriver
     {
         try
         {
-            // With a snapshot hash the next request waits for changes on the server
-            var snapshotHash = await DiscoverEndpoints(ByteString.Empty).ConfigureAwait(false);
-            _longPolling = !snapshotHash.IsEmpty;
-            while (_longPolling)
-            {
-                snapshotHash = await DiscoverEndpoints(snapshotHash).ConfigureAwait(false);
-                _longPolling = !snapshotHash.IsEmpty;
-            }
+            await DiscoverEndpoints().ConfigureAwait(false);
         }
         catch (Exception) when (_disposeCts.IsCancellationRequested)
         {
@@ -105,19 +96,23 @@ internal sealed class Driver : BaseDriver
         }
         catch (Exception e)
         {
-            _longPolling = false;
+            _snapshotHash = ByteString.Empty;
             Logger.LogWarning(e, "Error during endpoint discovery");
         }
 
         try
         {
-            _discoveryTimer?.Change(DiscoveryInterval, Timeout.InfiniteTimeSpan);
+            _discoveryTimer?.Change(NextDiscoveryDelay, Timeout.InfiniteTimeSpan);
         }
         catch (ObjectDisposedException)
         {
             // the driver is disposed
         }
     }
+
+    // With a snapshot hash the next request waits for changes on the server
+    private TimeSpan NextDiscoveryDelay =>
+        _snapshotHash.IsEmpty ? DiscoveryInterval : LongPollInterval;
 
     protected override EndpointInfo GetEndpoint(long nodeId) => _endpointPool.GetEndpoint(nodeId);
 
@@ -155,7 +150,7 @@ internal sealed class Driver : BaseDriver
 
     private void ScheduleRediscoveryIfDegraded()
     {
-        if (_longPolling)
+        if (!_snapshotHash.IsEmpty)
         {
             // Long polling keeps the endpoints up to date, so a new discovery would return the same endpoints
             Logger.LogInformation("Too many pessimized endpoints, reset endpoint pessimization.");
@@ -182,23 +177,18 @@ internal sealed class Driver : BaseDriver
         }
     }
 
-    private async Task<ByteString> DiscoverEndpoints(ByteString snapshotHash)
+    private async Task DiscoverEndpoints()
     {
         try
         {
-            if (!snapshotHash.IsEmpty)
-            {
-                await Task.Delay(LongPollInterval, _disposeCts.Token).ConfigureAwait(false);
-            }
-
             using var channel = GrpcChannelFactory.CreateChannel(Config.Endpoint);
 
             var client = new DiscoveryService.DiscoveryServiceClient(channel);
 
-            var request = new ListEndpointsRequest { Database = Config.Database, SnapshotHash = snapshotHash };
+            var request = new ListEndpointsRequest { Database = Config.Database, SnapshotHash = _snapshotHash };
             var grpcSettings = new GrpcRequestSettings
             {
-                TransportTimeout = snapshotHash.IsEmpty ? DiscoveryTimeout : DiscoveryInterval,
+                TransportTimeout = _snapshotHash.IsEmpty ? DiscoveryTimeout : DiscoveryInterval,
                 CancellationToken = _disposeCts.Token
             };
 
@@ -269,15 +259,14 @@ internal sealed class Driver : BaseDriver
                 preferredLocation
             )).ConfigureAwait(false);
 
-            return resultProto.SnapshotHash;
+            _snapshotHash = resultProto.SnapshotHash;
         }
-        catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !snapshotHash.IsEmpty)
+        catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !_snapshotHash.IsEmpty)
         {
             Logger.LogDebug("Endpoint discovery long polling finished without changes");
 
             // The endpoints are up to date, so the endpoints pessimized during the long poll are restored
             _endpointPool.ResetPessimization();
-            return snapshotHash;
         }
         catch (RpcException e)
         {
