@@ -151,17 +151,10 @@ internal sealed class Driver : BaseDriver
 
     private void ScheduleRediscoveryIfDegraded()
     {
-        // Long polling keeps the endpoints up to date, so the last response is applied again
-        if (!_snapshotHash.IsEmpty && _lastResult is { } lastResult)
-        {
-            Logger.LogInformation("Too many pessimized endpoints, reset endpoints from the last discovery.");
-            _ = ApplyEndpoints(lastResult);
-            return;
-        }
-
         Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
 
-        // Reset timer to trigger discovery sooner, ensuring single-threaded execution through timer callback
+        // Reset timer to trigger a full discovery sooner, ensuring single-threaded execution through timer callback
+        _snapshotHash = ByteString.Empty;
         _discoveryTimer?.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan);
     }
 
@@ -210,7 +203,8 @@ internal sealed class Driver : BaseDriver
             await ApplyEndpoints(resultProto).ConfigureAwait(false);
 
             _lastResult = resultProto;
-            _snapshotHash = resultProto.SnapshotHash;
+            // The same hash means that the server didn't wait for changes, the periodic discovery is used
+            _snapshotHash = resultProto.SnapshotHash.Equals(_snapshotHash) ? ByteString.Empty : resultProto.SnapshotHash;
         }
         catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !_snapshotHash.IsEmpty)
         {
