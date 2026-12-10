@@ -95,15 +95,10 @@ internal sealed class Driver : BaseDriver
         {
             Logger.LogDebug("Endpoint discovery long polling finished without changes");
         }
-        catch (YdbException e)
-        {
-            _snapshotHash = ByteString.Empty;
-            Logger.LogWarning(e, "Error during endpoint discovery");
-        }
         catch (Exception e)
         {
             _snapshotHash = ByteString.Empty;
-            Logger.LogError(e, "Unexpected exception during grpc channel pool periodic check");
+            Logger.LogWarning(e, "Error during endpoint discovery");
         }
 
         try
