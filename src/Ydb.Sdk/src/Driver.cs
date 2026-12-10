@@ -27,7 +27,7 @@ internal sealed class Driver : BaseDriver
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Driver.Initialize");
 
     private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan LongPollMinInterval = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan LongPollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly EndpointPool _endpointPool;
     private readonly EndpointLocalDcDetector _endpointLocalDcDetector;
@@ -88,10 +88,6 @@ internal sealed class Driver : BaseDriver
         {
             await DiscoverEndpoints().ConfigureAwait(false);
         }
-        catch (Exception) when (IsDisposed)
-        {
-            return;
-        }
         catch (YdbException e) when (e.Code == StatusCode.ClientTransportTimeout && !_snapshotHash.IsEmpty)
         {
             Logger.LogDebug("Endpoint discovery long polling finished without changes");
@@ -114,7 +110,7 @@ internal sealed class Driver : BaseDriver
 
     // With a snapshot hash the next request waits for changes on the server
     private TimeSpan NextDiscoveryDelay =>
-        _snapshotHash.IsEmpty ? DiscoveryInterval : LongPollMinInterval;
+        _snapshotHash.IsEmpty ? DiscoveryInterval : LongPollInterval;
 
     protected override EndpointInfo GetEndpoint(long nodeId) => _endpointPool.GetEndpoint(nodeId);
 
@@ -178,8 +174,7 @@ internal sealed class Driver : BaseDriver
 
             var client = new DiscoveryService.DiscoveryServiceClient(channel);
 
-            var snapshotHash = _snapshotHash;
-            var request = new ListEndpointsRequest { Database = Config.Database, SnapshotHash = snapshotHash };
+            var request = new ListEndpointsRequest { Database = Config.Database, SnapshotHash = _snapshotHash };
             var grpcSettings = new GrpcRequestSettings { TransportTimeout = DiscoveryInterval };
 
             var options = await GetCallOptions(grpcSettings, Config.EndpointInfo).ConfigureAwait(false);
