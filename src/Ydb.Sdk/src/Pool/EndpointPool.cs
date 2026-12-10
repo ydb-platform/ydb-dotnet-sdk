@@ -16,6 +16,7 @@ internal class EndpointPool
     private IReadOnlyList<EndpointInfo> _sortedByPriorityEndpoints = ImmutableArray<EndpointInfo>.Empty;
     private Dictionary<long, EndpointInfo> _nodeIdToEndpoint = new();
     private int _preferredEndpointCount;
+    private string? _preferredLocationDc;
 
     internal EndpointPool(ILoggerFactory loggerFactory, IRandom? random = null)
     {
@@ -98,8 +99,41 @@ internal class EndpointPool
                     endpoint.Priority == _sortedByPriorityEndpoints[0].Priority);
 
             _nodeIdToEndpoint = nodeIdToEndpoint;
+            _preferredLocationDc = preferredLocationDc;
 
             return removed;
+        }
+        finally
+        {
+            _rwLock.ExitWriteLock();
+        }
+    }
+
+    /// <summary>
+    /// Restores the priority of the pessimized endpoints, except the endpoints outside the preferred location.
+    /// </summary>
+    public void ResetPessimization()
+    {
+        _rwLock.EnterWriteLock();
+        try
+        {
+            foreach (var endpoint in _sortedByPriorityEndpoints)
+            {
+                if (string.IsNullOrEmpty(_preferredLocationDc) ||
+                    string.Equals(endpoint.LocationDc, _preferredLocationDc, StringComparison.Ordinal))
+                {
+                    endpoint.ResetPriority();
+                }
+            }
+
+            _sortedByPriorityEndpoints =
+            [
+                .._sortedByPriorityEndpoints.OrderBy(priorityEndpoint => priorityEndpoint.Priority)
+            ];
+
+            _preferredEndpointCount =
+                _sortedByPriorityEndpoints.Count(endpoint =>
+                    endpoint.Priority == _sortedByPriorityEndpoints[0].Priority);
         }
         finally
         {
@@ -206,6 +240,8 @@ public record EndpointInfo(long NodeId, bool Ssl, string Host, uint Port, string
     internal int Priority { get; private set; }
 
     internal void Pessimize() => Priority = int.MaxValue;
+
+    internal void ResetPriority() => Priority = 0;
 
     internal bool IsPessimized => Priority == int.MaxValue;
 }
