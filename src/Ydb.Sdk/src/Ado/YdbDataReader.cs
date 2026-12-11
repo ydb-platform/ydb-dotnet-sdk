@@ -68,7 +68,7 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
         _ => throw new InvalidOperationException("No row is available")
     };
 
-    private IReadOnlyList<Ydb.Value> CurrentRow => CurrentResultSet.Rows[_currentRowIndex].Items;
+    private RepeatedField<Ydb.Value> CurrentRow => CurrentResultSet.Rows[_currentRowIndex].Items;
     private int RowsCount => ReaderMetadata.RowsCount;
 
     private enum State

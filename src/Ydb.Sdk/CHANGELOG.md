@@ -1,3 +1,7 @@
+- Feat Discovery: endpoint discovery uses long polling when the server supports it, so topology changes are applied without
+  waiting for the next periodic discovery.
+- Dev: updated Ydb.Protos to 1.4.2.
+
 ## v0.38.1
 
 - Fix ADO.NET: the default `ydb.query.session.pool.name` metric attribute no longer contains the password from the
