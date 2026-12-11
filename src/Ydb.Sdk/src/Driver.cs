@@ -28,7 +28,6 @@ internal sealed class Driver : BaseDriver
 
     private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan DiscoveryTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan DiscoveryTickInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LongPollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly EndpointPool _endpointPool;
@@ -36,8 +35,6 @@ internal sealed class Driver : BaseDriver
     private readonly CancellationTokenSource _disposeCts = new();
 
     private volatile Timer? _discoveryTimer;
-    private volatile bool _forceDiscovery;
-    private long _lastDiscoveryTimestamp;
     private ByteString _snapshotHash = ByteString.Empty;
 
     /// <summary>
@@ -91,13 +88,7 @@ internal sealed class Driver : BaseDriver
     {
         try
         {
-            // With a snapshot hash the next request waits for changes on the server,
-            // otherwise the tick runs a forced or a periodic discovery
-            if (!_snapshotHash.IsEmpty || _forceDiscovery ||
-                Environment.TickCount64 - _lastDiscoveryTimestamp >= (long)DiscoveryInterval.TotalMilliseconds)
-            {
-                await DiscoverEndpoints().ConfigureAwait(false);
-            }
+            await DiscoverEndpoints().ConfigureAwait(false);
         }
         catch (Exception) when (_disposeCts.IsCancellationRequested)
         {
@@ -119,7 +110,8 @@ internal sealed class Driver : BaseDriver
         }
     }
 
-    private TimeSpan NextDiscoveryDelay => _snapshotHash.IsEmpty ? DiscoveryTickInterval : LongPollInterval;
+    // With a snapshot hash the next request waits for changes on the server
+    private TimeSpan NextDiscoveryDelay => _snapshotHash.IsEmpty ? DiscoveryInterval : LongPollInterval;
 
     protected override EndpointInfo GetEndpoint(long nodeId) => _endpointPool.GetEndpoint(nodeId);
 
@@ -136,33 +128,16 @@ internal sealed class Driver : BaseDriver
             return;
         }
 
+        // A full discovery follows the running long poll
         _snapshotHash = ByteString.Empty;
-        if (!_endpointPool.PessimizeEndpoint(endpointInfo))
-        {
-            return;
-        }
-
-        ScheduleRediscoveryIfDegraded();
+        _endpointPool.PessimizeEndpoint(endpointInfo);
     }
 
     /// <inheritdoc />
     public override void PessimizeNode(long nodeId)
     {
         _snapshotHash = ByteString.Empty;
-        if (!_endpointPool.PessimizeByNodeId(nodeId))
-        {
-            return;
-        }
-
-        ScheduleRediscoveryIfDegraded();
-    }
-
-    private void ScheduleRediscoveryIfDegraded()
-    {
-        Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
-
-        // The next tick runs a full discovery, a running long poll is not interrupted
-        _forceDiscovery = true;
+        _endpointPool.PessimizeByNodeId(nodeId);
     }
 
     /// <summary>
@@ -181,8 +156,6 @@ internal sealed class Driver : BaseDriver
     private async Task DiscoverEndpoints()
     {
         var snapshotHash = _snapshotHash;
-        _forceDiscovery = false;
-        _lastDiscoveryTimestamp = Environment.TickCount64;
         try
         {
             using var channel = GrpcChannelFactory.CreateChannel(Config.Endpoint);
