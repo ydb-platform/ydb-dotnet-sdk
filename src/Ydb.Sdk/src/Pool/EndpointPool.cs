@@ -6,6 +6,8 @@ namespace Ydb.Sdk.Pool;
 
 internal class EndpointPool
 {
+    private const int DiscoveryDegradationLimit = 50;
+
     private readonly ILogger<EndpointPool> _logger;
     private readonly ReaderWriterLockSlim _rwLock = new();
     private readonly IRandom _random;
@@ -108,11 +110,12 @@ internal class EndpointPool
     /// <summary>
     /// Pessimizes the endpoint registered for <paramref name="nodeId"/> if it exists in the pool.
     /// </summary>
-    public void PessimizeByNodeId(long nodeId)
+    /// <returns><c>true</c> when rediscovery should be triggered (same semantics as <see cref="PessimizeEndpoint"/>).</returns>
+    public bool PessimizeByNodeId(long nodeId)
     {
         if (nodeId <= 0) // guard for serverless mode
         {
-            return;
+            return false;
         }
 
         EndpointInfo endpointInfo;
@@ -121,7 +124,7 @@ internal class EndpointPool
         {
             if (!_nodeIdToEndpoint.TryGetValue(nodeId, out endpointInfo!))
             {
-                return;
+                return false;
             }
         }
         finally
@@ -132,23 +135,24 @@ internal class EndpointPool
         _logger.LogInformation("Deprioritizing endpoint for node {NodeId} (explicit signal ShutdownNode)",
             nodeId);
 
-        PessimizeEndpoint(endpointInfo);
+        return PessimizeEndpoint(endpointInfo);
     }
 
-    public void PessimizeEndpoint(EndpointInfo endpointInfo)
+    // return needDiscovery 
+    public bool PessimizeEndpoint(EndpointInfo endpointInfo)
     {
         var knownEndpoint = _sortedByPriorityEndpoints.FirstOrDefault(pe => endpointInfo.Endpoint.Equals(pe.Endpoint));
 
         if (knownEndpoint == null)
         {
-            return;
+            return false;
         }
 
         if (knownEndpoint.IsPessimized)
         {
             _logger.LogTrace("Endpoint {Endpoint} is already pessimized", endpointInfo.Endpoint);
 
-            return;
+            return false; // if we got a twice pessimized node, that is, the first time with an accurate need discovery 
         }
 
         _rwLock.EnterWriteLock();
@@ -185,6 +189,8 @@ internal class EndpointPool
             _logger.LogWarning(
                 "Endpoint {Endpoint} was pessimized. New pessimization ratio: {PessimizedCount} / {EndpointsCount}",
                 endpointInfo.Endpoint, pessimizedCount, _sortedByPriorityEndpoints.Count);
+
+            return 100 * pessimizedCount > _sortedByPriorityEndpoints.Count * DiscoveryDegradationLimit;
         }
         finally
         {

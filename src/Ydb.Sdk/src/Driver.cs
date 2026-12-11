@@ -34,7 +34,8 @@ internal sealed class Driver : BaseDriver
     private readonly EndpointLocalDcDetector _endpointLocalDcDetector;
     private readonly CancellationTokenSource _disposeCts = new();
 
-    private volatile Timer? _discoveryTimer;
+    private volatile TaskCompletionSource _wakeUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Task? _discoveryLoop;
     private ByteString _snapshotHash = ByteString.Empty;
 
     /// <summary>
@@ -77,36 +78,37 @@ internal sealed class Driver : BaseDriver
     {
         Logger.LogInformation("Started initial endpoint discovery");
 
-        await DiscoveryRetryPolicy.ExecuteAsync(async _ =>
-        {
-            await DiscoverEndpoints().ConfigureAwait(false);
-            _discoveryTimer = new Timer(OnDiscoveryTimer, null, NextDiscoveryDelay, Timeout.InfiniteTimeSpan);
-        }).ConfigureAwait(false);
+        await DiscoveryRetryPolicy.ExecuteAsync(async _ => await DiscoverEndpoints().ConfigureAwait(false))
+            .ConfigureAwait(false);
+
+        _discoveryLoop = RunDiscoveryLoop();
     }
 
-    private async void OnDiscoveryTimer(object? state)
+    // Exactly one discovery is in flight: the loop sleeps until the next discovery or a wake-up
+    private async Task RunDiscoveryLoop()
     {
-        try
+        while (!_disposeCts.IsCancellationRequested)
         {
-            await DiscoverEndpoints().ConfigureAwait(false);
-        }
-        catch (Exception) when (_disposeCts.IsCancellationRequested)
-        {
-            Logger.LogDebug("Endpoint discovery is cancelled");
-        }
-        catch (Exception e)
-        {
-            _snapshotHash = ByteString.Empty;
-            Logger.LogWarning(e, "Error during endpoint discovery");
-        }
+            var wakeUp = _wakeUp.Task;
+            await Task.WhenAny(Task.Delay(NextDiscoveryDelay, _disposeCts.Token), wakeUp).ConfigureAwait(false);
+            if (wakeUp.IsCompleted)
+            {
+                _wakeUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
 
-        try
-        {
-            _discoveryTimer?.Change(NextDiscoveryDelay, Timeout.InfiniteTimeSpan);
-        }
-        catch (ObjectDisposedException)
-        {
-            // the driver is disposed
+            try
+            {
+                await DiscoverEndpoints().ConfigureAwait(false);
+            }
+            catch (Exception) when (_disposeCts.IsCancellationRequested)
+            {
+                Logger.LogDebug("Endpoint discovery is cancelled");
+            }
+            catch (Exception e)
+            {
+                _snapshotHash = ByteString.Empty;
+                Logger.LogWarning(e, "Error during endpoint discovery");
+            }
         }
     }
 
@@ -128,16 +130,33 @@ internal sealed class Driver : BaseDriver
             return;
         }
 
-        // A full discovery follows the running long poll
         _snapshotHash = ByteString.Empty;
-        _endpointPool.PessimizeEndpoint(endpointInfo);
+        if (!_endpointPool.PessimizeEndpoint(endpointInfo))
+        {
+            return;
+        }
+
+        InterruptDiscovery();
     }
 
     /// <inheritdoc />
     public override void PessimizeNode(long nodeId)
     {
         _snapshotHash = ByteString.Empty;
-        _endpointPool.PessimizeByNodeId(nodeId);
+        if (!_endpointPool.PessimizeByNodeId(nodeId))
+        {
+            return;
+        }
+
+        InterruptDiscovery();
+    }
+
+    private void InterruptDiscovery()
+    {
+        Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
+
+        // Interrupts a running long poll and wakes up the loop for a full discovery
+        _wakeUp.TrySetResult();
     }
 
     /// <summary>
@@ -147,9 +166,9 @@ internal sealed class Driver : BaseDriver
     {
         await _disposeCts.CancelAsync().ConfigureAwait(false);
 
-        if (_discoveryTimer != null)
+        if (_discoveryLoop != null)
         {
-            await _discoveryTimer.DisposeAsync().ConfigureAwait(false);
+            await _discoveryLoop.ConfigureAwait(false);
         }
     }
 
@@ -173,8 +192,15 @@ internal sealed class Driver : BaseDriver
             // Observability adoption is reported only on Discovery; regular RPCs keep the base header.
             options.Headers!.AppendObservabilityChain();
 
-            var response = await client.ListEndpointsAsync(request: request, options: options)
-                .ResponseAsync.ConfigureAwait(false);
+            using var call = client.ListEndpointsAsync(request: request, options: options);
+            if (!snapshotHash.IsEmpty &&
+                await Task.WhenAny(call.ResponseAsync, _wakeUp.Task).ConfigureAwait(false) != call.ResponseAsync)
+            {
+                Logger.LogDebug("Endpoint discovery long polling is interrupted");
+                return;
+            }
+
+            var response = await call.ResponseAsync.ConfigureAwait(false);
 
             var operation = response.Operation;
             if (operation.Status.IsNotSuccess())
