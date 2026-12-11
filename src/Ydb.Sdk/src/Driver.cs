@@ -87,10 +87,15 @@ internal sealed class Driver : BaseDriver
     // Exactly one discovery is in flight: the loop sleeps until the next discovery or a wake-up
     private async Task RunDiscoveryLoop()
     {
-        while (!_disposeCts.IsCancellationRequested)
+        while (true)
         {
             var wakeUp = _wakeUp.Task;
             await Task.WhenAny(Task.Delay(NextDiscoveryDelay, _disposeCts.Token), wakeUp).ConfigureAwait(false);
+            if (_disposeCts.IsCancellationRequested)
+            {
+                return;
+            }
+
             if (wakeUp.IsCompleted)
             {
                 _wakeUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
