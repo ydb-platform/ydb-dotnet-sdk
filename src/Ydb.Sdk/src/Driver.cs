@@ -37,7 +37,6 @@ internal sealed class Driver : BaseDriver
     private volatile Timer? _discoveryTimer;
     private ByteString _snapshotHash = ByteString.Empty;
     private ListEndpointsResult? _lastResult;
-    private int _discovering;
 
     /// <summary>
     /// Initializes a new instance of the Driver class.
@@ -88,12 +87,6 @@ internal sealed class Driver : BaseDriver
 
     private async void OnDiscoveryTimer(object? state)
     {
-        // Exactly one discovery is in flight, the running one re-arms the timer itself
-        if (Interlocked.Exchange(ref _discovering, 1) == 1)
-        {
-            return;
-        }
-
         try
         {
             await DiscoverEndpoints().ConfigureAwait(false);
@@ -107,8 +100,6 @@ internal sealed class Driver : BaseDriver
             _snapshotHash = ByteString.Empty;
             Logger.LogWarning(e, "Error during endpoint discovery");
         }
-
-        Volatile.Write(ref _discovering, 0);
 
         try
         {
@@ -139,32 +130,11 @@ internal sealed class Driver : BaseDriver
             return;
         }
 
-        if (!_endpointPool.PessimizeEndpoint(endpointInfo))
-        {
-            return;
-        }
-
-        ScheduleRediscoveryIfDegraded();
+        _endpointPool.PessimizeEndpoint(endpointInfo);
     }
 
     /// <inheritdoc />
-    public override void PessimizeNode(long nodeId)
-    {
-        if (!_endpointPool.PessimizeByNodeId(nodeId))
-        {
-            return;
-        }
-
-        ScheduleRediscoveryIfDegraded();
-    }
-
-    private void ScheduleRediscoveryIfDegraded()
-    {
-        Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
-
-        // Reset timer to trigger discovery sooner; a running long poll re-measures the nearest DC on its deadline
-        _discoveryTimer?.Change(TimeSpan.Zero, Timeout.InfiniteTimeSpan);
-    }
+    public override void PessimizeNode(long nodeId) => _endpointPool.PessimizeByNodeId(nodeId);
 
     /// <summary>
     /// Disposes the driver and stops periodic endpoint discovery.
