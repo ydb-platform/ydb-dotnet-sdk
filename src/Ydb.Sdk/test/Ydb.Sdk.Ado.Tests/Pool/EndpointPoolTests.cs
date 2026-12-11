@@ -69,7 +69,8 @@ public class EndpointPoolTests
         [InlineData("http://n5.ydb.tech:2136")]
         public void GetEndpoint_WhenPessimizedEndpoint_ReturnRandomEndpoint(string endpoint)
         {
-            _endpointPool.PessimizeEndpoint(_endpointSettingsList.Single(e => e.Endpoint.Equals(endpoint)));
+            Assert.False(_endpointPool.PessimizeEndpoint(
+                _endpointSettingsList.Single(e => e.Endpoint.Equals(endpoint))));
 
             for (var i = 0; i < _endpointSettingsList.Count - 1; i++)
             {
@@ -77,6 +78,20 @@ public class EndpointPoolTests
 
                 Assert.NotEqual(endpoint, _endpointPool.GetEndpoint().Endpoint);
             }
+        }
+
+        [Fact]
+        public void GetEndpoint_And_PessimizeEndpoint_WhenResetNewStateThenPessimizedMajorityNodes_ReturnNeedDiscovery()
+        {
+            _mockRandom.Setup(random => random.Next(_endpointSettingsList.Count - 2)).Returns(2);
+
+            Assert.False(_endpointPool.PessimizeEndpoint(_endpointSettingsList[0]));
+            Assert.False(_endpointPool.PessimizeEndpoint(_endpointSettingsList[4]));
+
+            Assert.Equal("https://n4.ydb.tech:2135", _endpointPool.GetEndpoint().Endpoint);
+
+            // More than half of the nodes are pessimized.
+            Assert.True(_endpointPool.PessimizeEndpoint(_endpointSettingsList[1]));
         }
 
         [Theory]
@@ -89,7 +104,7 @@ public class EndpointPoolTests
         {
             var endpointInfo = _endpointPool.GetEndpoint(nodeId);
 
-            _endpointPool.PessimizeEndpoint(endpointInfo);
+            Assert.False(_endpointPool.PessimizeEndpoint(endpointInfo));
 
             for (var i = 0; i < _endpointSettingsList.Count - 1; i++)
             {
@@ -100,26 +115,18 @@ public class EndpointPoolTests
         }
 
         [Fact]
-        public void PessimizeByNodeId_WhenUnknownNode_KeepsAllEndpoints()
-        {
-            _endpointPool.PessimizeByNodeId(999);
-
-            for (var i = 0; i < _endpointSettingsList.Count; i++)
-            {
-                _mockRandom.Setup(random => random.Next(_endpointSettingsList.Count)).Returns(i);
-                Assert.Equal(_endpointSettingsList[i].Endpoint, _endpointPool.GetEndpoint().Endpoint);
-            }
-        }
+        public void PessimizeByNodeId_WhenUnknownNode_ReturnsFalse() =>
+            Assert.False(_endpointPool.PessimizeByNodeId(999));
 
         [Fact]
         public void PessimizeEndpoint_Reset_WhenPessimizedMajorityNodesThenResetAndAddNewNodes_ReturnRandomEndpoint()
         {
             _mockRandom.Setup(random => random.Next(_endpointSettingsList.Count - 4)).Returns(0);
 
-            _endpointPool.PessimizeEndpoint(_endpointSettingsList[0]);
-            _endpointPool.PessimizeEndpoint(_endpointSettingsList[4]);
-            _endpointPool.PessimizeEndpoint(_endpointSettingsList[1]);
-            _endpointPool.PessimizeEndpoint(_endpointSettingsList[3]);
+            Assert.False(_endpointPool.PessimizeEndpoint(_endpointSettingsList[0]));
+            Assert.False(_endpointPool.PessimizeEndpoint(_endpointSettingsList[4]));
+            Assert.True(_endpointPool.PessimizeEndpoint(_endpointSettingsList[1]));
+            Assert.True(_endpointPool.PessimizeEndpoint(_endpointSettingsList[3]));
 
             Assert.Equal("http://n3.ydb.tech:2136", _endpointPool.GetEndpoint().Endpoint);
             // return endpoint by nodeId
@@ -143,8 +150,8 @@ public class EndpointPoolTests
 
             Assert.Equal("https://n6.ydb.tech:2135", endpoint6.Endpoint);
             Assert.Equal("https://n7.ydb.tech:2135", endpoint7.Endpoint);
-            _endpointPool.PessimizeEndpoint(endpoint6);
-            _endpointPool.PessimizeEndpoint(endpoint7);
+            Assert.False(_endpointPool.PessimizeEndpoint(endpoint6));
+            Assert.False(_endpointPool.PessimizeEndpoint(endpoint7));
 
             var expectedResetEndpoints = CreateEndpointSettingsList()
                 .Select(x => x.Endpoint)
@@ -268,12 +275,12 @@ public class EndpointPoolTests
             var pool = new EndpointPool(TestUtils.LoggerFactory, _mockRandom.Object);
             pool.Reset(serverlessEndpoints);
 
-            pool.PessimizeByNodeId(0); // ignoring
+            Assert.False(pool.PessimizeByNodeId(0)); // ignoring
             _mockRandom.Setup(random => random.Next(2)).Returns(0);
             Assert.Equal("http://serverless-a.example.com:2136", pool.GetEndpoint().Endpoint);
 
             var pessimized = serverlessEndpoints[0];
-            pool.PessimizeEndpoint(pessimized);
+            Assert.False(pool.PessimizeEndpoint(pessimized));
 
             for (var i = 0; i < 2; i++)
             {

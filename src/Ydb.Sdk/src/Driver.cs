@@ -28,6 +28,7 @@ internal sealed class Driver : BaseDriver
 
     private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan DiscoveryTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan DiscoveryTickInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LongPollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly EndpointPool _endpointPool;
@@ -35,8 +36,9 @@ internal sealed class Driver : BaseDriver
     private readonly CancellationTokenSource _disposeCts = new();
 
     private volatile Timer? _discoveryTimer;
+    private volatile bool _forceDiscovery;
+    private long _lastDiscoveryTimestamp;
     private ByteString _snapshotHash = ByteString.Empty;
-    private ListEndpointsResult? _lastResult;
 
     /// <summary>
     /// Initializes a new instance of the Driver class.
@@ -89,7 +91,13 @@ internal sealed class Driver : BaseDriver
     {
         try
         {
-            await DiscoverEndpoints().ConfigureAwait(false);
+            // With a snapshot hash the next request waits for changes on the server,
+            // otherwise the tick runs a forced or a periodic discovery
+            if (!_snapshotHash.IsEmpty || _forceDiscovery ||
+                Environment.TickCount64 - _lastDiscoveryTimestamp >= (long)DiscoveryInterval.TotalMilliseconds)
+            {
+                await DiscoverEndpoints().ConfigureAwait(false);
+            }
         }
         catch (Exception) when (_disposeCts.IsCancellationRequested)
         {
@@ -111,9 +119,7 @@ internal sealed class Driver : BaseDriver
         }
     }
 
-    // With a snapshot hash the next request waits for changes on the server
-    private TimeSpan NextDiscoveryDelay =>
-        _snapshotHash.IsEmpty ? DiscoveryInterval : LongPollInterval;
+    private TimeSpan NextDiscoveryDelay => _snapshotHash.IsEmpty ? DiscoveryTickInterval : LongPollInterval;
 
     protected override EndpointInfo GetEndpoint(long nodeId) => _endpointPool.GetEndpoint(nodeId);
 
@@ -130,11 +136,34 @@ internal sealed class Driver : BaseDriver
             return;
         }
 
-        _endpointPool.PessimizeEndpoint(endpointInfo);
+        _snapshotHash = ByteString.Empty;
+        if (!_endpointPool.PessimizeEndpoint(endpointInfo))
+        {
+            return;
+        }
+
+        ScheduleRediscoveryIfDegraded();
     }
 
     /// <inheritdoc />
-    public override void PessimizeNode(long nodeId) => _endpointPool.PessimizeByNodeId(nodeId);
+    public override void PessimizeNode(long nodeId)
+    {
+        _snapshotHash = ByteString.Empty;
+        if (!_endpointPool.PessimizeByNodeId(nodeId))
+        {
+            return;
+        }
+
+        ScheduleRediscoveryIfDegraded();
+    }
+
+    private void ScheduleRediscoveryIfDegraded()
+    {
+        Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
+
+        // The next tick runs a full discovery, a running long poll is not interrupted
+        _forceDiscovery = true;
+    }
 
     /// <summary>
     /// Disposes the driver and stops periodic endpoint discovery.
@@ -151,16 +180,19 @@ internal sealed class Driver : BaseDriver
 
     private async Task DiscoverEndpoints()
     {
+        var snapshotHash = _snapshotHash;
+        _forceDiscovery = false;
+        _lastDiscoveryTimestamp = Environment.TickCount64;
         try
         {
             using var channel = GrpcChannelFactory.CreateChannel(Config.Endpoint);
 
             var client = new DiscoveryService.DiscoveryServiceClient(channel);
 
-            var request = new ListEndpointsRequest { Database = Config.Database, SnapshotHash = _snapshotHash };
+            var request = new ListEndpointsRequest { Database = Config.Database, SnapshotHash = snapshotHash };
             var grpcSettings = new GrpcRequestSettings
             {
-                TransportTimeout = _snapshotHash.IsEmpty ? DiscoveryTimeout : DiscoveryInterval,
+                TransportTimeout = snapshotHash.IsEmpty ? DiscoveryTimeout : DiscoveryInterval,
                 CancellationToken = _disposeCts.Token
             };
 
@@ -178,81 +210,71 @@ internal sealed class Driver : BaseDriver
             }
 
             var resultProto = operation.Result.Unpack<ListEndpointsResult>();
-            await ApplyEndpoints(resultProto).ConfigureAwait(false);
+            var discoveredEndpoints = resultProto.Endpoints.Select(infoProto =>
+                new EndpointInfo(infoProto.NodeId, infoProto.Ssl, infoProto.Address, infoProto.Port, infoProto.Location)
+            ).ToImmutableList();
 
-            _lastResult = resultProto;
+            string? preferredLocation = null;
+            if (Config.EnablePreferNearestDcBalancing)
+            {
+                try
+                {
+                    using var nearestDcCts = new CancellationTokenSource(Config.ConnectTimeout);
+                    var detectedLocation = await _endpointLocalDcDetector.DetectNearestLocationDc(
+                        discoveredEndpoints,
+                        nearestDcCts.Token
+                    ).ConfigureAwait(false);
+
+                    if (!string.IsNullOrEmpty(detectedLocation))
+                    {
+                        preferredLocation = detectedLocation;
+                        Logger.LogInformation(
+                            "Detected nearest DC via TCP latency: {DetectedLocation} (server reported: {SelfLocation})",
+                            detectedLocation,
+                            resultProto.SelfLocation
+                        );
+                    }
+                    else
+                    {
+                        Logger.LogWarning(
+                            "Failed to detect nearest DC via TCP latency, no preferred location will be used"
+                        );
+                    }
+                }
+                catch (Exception e)
+                {
+                    Logger.LogWarning(
+                        e,
+                        "Failed to detect nearest DC via TCP latency, no preferred location will be used"
+                    );
+                }
+            }
+
+            Logger.LogDebug(
+                "Successfully discovered endpoints: {EndpointsCount}, self location: {SelfLocation}, preferred location: {PreferredLocation}, sdk version: {YdbSdkVersion}",
+                resultProto.Endpoints.Count,
+                resultProto.SelfLocation,
+                preferredLocation ?? "<disabled>",
+                YdbSdkVersion.Value
+            );
+
+            await ChannelPool.RemoveChannels(_endpointPool.Reset(
+                discoveredEndpoints,
+                preferredLocation
+            )).ConfigureAwait(false);
+
             // The same hash means that the server didn't wait for changes, the periodic discovery is used
-            _snapshotHash = resultProto.SnapshotHash.Equals(_snapshotHash)
+            _snapshotHash = resultProto.SnapshotHash.Equals(snapshotHash)
                 ? ByteString.Empty
                 : resultProto.SnapshotHash;
         }
-        catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !_snapshotHash.IsEmpty)
+        catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !snapshotHash.IsEmpty)
         {
             Logger.LogDebug("Endpoint discovery long polling finished without changes");
-
-            // The endpoints are up to date, so the last response is applied again to measure the nearest DC
-            // and restore the endpoints pessimized during the long poll
-            await ApplyEndpoints(_lastResult!).ConfigureAwait(false);
         }
         catch (RpcException e)
         {
             throw new YdbException(e);
         }
-    }
-
-    private async Task ApplyEndpoints(ListEndpointsResult resultProto)
-    {
-        var discoveredEndpoints = resultProto.Endpoints.Select(infoProto =>
-            new EndpointInfo(infoProto.NodeId, infoProto.Ssl, infoProto.Address, infoProto.Port, infoProto.Location)
-        ).ToImmutableList();
-
-        string? preferredLocation = null;
-        if (Config.EnablePreferNearestDcBalancing)
-        {
-            try
-            {
-                using var nearestDcCts = new CancellationTokenSource(Config.ConnectTimeout);
-                var detectedLocation = await _endpointLocalDcDetector.DetectNearestLocationDc(
-                    discoveredEndpoints,
-                    nearestDcCts.Token
-                ).ConfigureAwait(false);
-
-                if (!string.IsNullOrEmpty(detectedLocation))
-                {
-                    preferredLocation = detectedLocation;
-                    Logger.LogInformation(
-                        "Detected nearest DC via TCP latency: {DetectedLocation} (server reported: {SelfLocation})",
-                        detectedLocation,
-                        resultProto.SelfLocation
-                    );
-                }
-                else
-                {
-                    Logger.LogWarning(
-                        "Failed to detect nearest DC via TCP latency, no preferred location will be used"
-                    );
-                }
-            }
-            catch (Exception e)
-            {
-                Logger.LogWarning(
-                    e,
-                    "Failed to detect nearest DC via TCP latency, no preferred location will be used"
-                );
-            }
-        }
-
-        Logger.LogDebug(
-            "Successfully discovered endpoints: {EndpointsCount}, self location: {SelfLocation}, preferred location: {PreferredLocation}, sdk version: {YdbSdkVersion}",
-            resultProto.Endpoints.Count,
-            resultProto.SelfLocation,
-            preferredLocation ?? "<disabled>",
-            YdbSdkVersion.Value
-        );
-
-        await ChannelPool.RemoveChannels(_endpointPool.Reset(
-            discoveredEndpoints,
-            preferredLocation
-        )).ConfigureAwait(false);
     }
 }
