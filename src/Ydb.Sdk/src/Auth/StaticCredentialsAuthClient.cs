@@ -17,7 +17,8 @@ internal class StaticCredentialsAuthClient : IAuthClient
     private readonly YdbConnectionStringBuilder _settings;
     private readonly IChannelFactory<GrpcChannel> _channelFactory;
 
-    internal StaticCredentialsAuthClient(YdbConnectionStringBuilder settings, IChannelFactory<GrpcChannel> channelFactory)
+    internal StaticCredentialsAuthClient(YdbConnectionStringBuilder settings,
+        IChannelFactory<GrpcChannel> channelFactory)
     {
         _settings = settings;
         _channelFactory = channelFactory;
