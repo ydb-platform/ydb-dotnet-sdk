@@ -691,7 +691,7 @@ public sealed class YdbConnectionStringBuilder : DbConnectionStringBuilder, IDri
         get => _credentialsProvider;
         init
         {
-            if (User != null || ServiceAccountKeyFilePath != null || EnableMetadataCredentials)
+            if (value != null && (User != null || ServiceAccountKeyFilePath != null || EnableMetadataCredentials))
             {
                 throw new ArgumentException("'CredentialsProvider' cannot be set. " +
                                             "You have properties that are mutually exclusive.",

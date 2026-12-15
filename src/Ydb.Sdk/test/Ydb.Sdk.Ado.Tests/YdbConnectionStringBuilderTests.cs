@@ -304,11 +304,9 @@ public class YdbConnectionStringBuilderTests
     [Fact]
     public void Clone_WhenSourceIsChanged_KeepsSnapshot()
     {
-        var credentialsProvider = new TokenProvider("TokenProvider");
         var proxy = new WebProxy("http://proxy.corp:8080");
-        var builder = new YdbConnectionStringBuilder("Host=server;Port=2135;Database=/my/path")
+        var builder = new YdbConnectionStringBuilder("Host=server;Port=2135;Database=/my/path;User=user")
         {
-            CredentialsProvider = credentialsProvider,
             Proxy = proxy,
             ClientInfo = "ef-core/1.2.3"
         };
@@ -316,8 +314,7 @@ public class YdbConnectionStringBuilderTests
         var clone = builder.Clone();
         builder.Host = "other";
 
-        Assert.Equal("Host=server;Port=2135;Database=/my/path", clone.ConnectionString);
-        Assert.Same(credentialsProvider, clone.CredentialsProvider);
+        Assert.Equal("Host=server;Port=2135;Database=/my/path;User=user", clone.ConnectionString);
         Assert.Same(proxy, clone.Proxy);
         Assert.Equal("ef-core/1.2.3", clone.ClientInfo);
     }
