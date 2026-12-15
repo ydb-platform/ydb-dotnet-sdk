@@ -1,4 +1,5 @@
 ﻿using System.Collections.Immutable;
+using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
@@ -27,11 +28,15 @@ internal sealed class Driver : BaseDriver
 
     private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan DiscoveryTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LongPollInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly EndpointPool _endpointPool;
     private readonly EndpointLocalDcDetector _endpointLocalDcDetector;
+    private readonly CancellationTokenSource _disposeCts = new();
 
-    private volatile Timer? _discoveryTimer;
+    private volatile TaskCompletionSource _wakeUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Task? _discoveryLoop;
+    private ByteString _snapshotHash = ByteString.Empty;
 
     /// <summary>
     /// Initializes a new instance of the Driver class.
@@ -74,31 +79,49 @@ internal sealed class Driver : BaseDriver
     {
         Logger.LogInformation("Started initial endpoint discovery");
 
-        await DiscoveryRetryPolicy.ExecuteAsync(async _ =>
-        {
-            await DiscoverEndpoints().ConfigureAwait(false);
-            _discoveryTimer = new Timer(
-                OnDiscoveryTimer,
-                null,
-                DiscoveryInterval,
-                DiscoveryInterval
-            );
-        }).ConfigureAwait(false);
+        await DiscoveryRetryPolicy
+            .ExecuteAsync(async _ => await DiscoverEndpoints(ByteString.Empty).ConfigureAwait(false))
+            .ConfigureAwait(false);
+
+        _discoveryLoop = RunDiscoveryLoop();
     }
 
-    private async void OnDiscoveryTimer(object? state)
+    // Exactly one discovery is in flight: the loop sleeps until the next discovery or a wake-up
+    private async Task RunDiscoveryLoop()
     {
-        try
+        while (true)
         {
-            await DiscoverEndpoints().ConfigureAwait(false);
-        }
-        catch (YdbException e)
-        {
-            Logger.LogWarning(e, "Error during endpoint discovery");
-        }
-        catch (Exception e)
-        {
-            Logger.LogError(e, "Unexpected exception during grpc channel pool periodic check");
+            // The hash is fixed before the delay: a pessimization in the meantime doesn't turn the poll into
+            // a full discovery that would restore the pessimized endpoints
+            var snapshotHash = _snapshotHash;
+            var wakeUp = _wakeUp.Task;
+            await Task.WhenAny(
+                Task.Delay(snapshotHash.IsEmpty ? DiscoveryInterval : LongPollInterval, _disposeCts.Token),
+                wakeUp
+            ).ConfigureAwait(false);
+            if (_disposeCts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (wakeUp.IsCompleted)
+            {
+                _wakeUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            try
+            {
+                await DiscoverEndpoints(wakeUp.IsCompleted ? ByteString.Empty : snapshotHash).ConfigureAwait(false);
+            }
+            catch (Exception) when (_disposeCts.IsCancellationRequested)
+            {
+                Logger.LogDebug("Endpoint discovery is cancelled");
+            }
+            catch (Exception e)
+            {
+                _snapshotHash = ByteString.Empty;
+                Logger.LogWarning(e, "Error during endpoint discovery");
+            }
         }
     }
 
@@ -117,31 +140,33 @@ internal sealed class Driver : BaseDriver
             return;
         }
 
+        _snapshotHash = ByteString.Empty;
         if (!_endpointPool.PessimizeEndpoint(endpointInfo))
         {
             return;
         }
 
-        ScheduleRediscoveryIfDegraded();
+        InterruptDiscovery();
     }
 
     /// <inheritdoc />
     public override void PessimizeNode(long nodeId)
     {
+        _snapshotHash = ByteString.Empty;
         if (!_endpointPool.PessimizeByNodeId(nodeId))
         {
             return;
         }
 
-        ScheduleRediscoveryIfDegraded();
+        InterruptDiscovery();
     }
 
-    private void ScheduleRediscoveryIfDegraded()
+    private void InterruptDiscovery()
     {
         Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
 
-        // Reset timer to trigger discovery sooner, ensuring single-threaded execution through timer callback
-        _discoveryTimer?.Change(TimeSpan.Zero, DiscoveryInterval);
+        // Interrupts a running long poll and wakes up the loop for a full discovery
+        _wakeUp.TrySetResult();
     }
 
     /// <summary>
@@ -149,13 +174,15 @@ internal sealed class Driver : BaseDriver
     /// </summary>
     protected override async ValueTask DisposeAsyncCore()
     {
-        if (_discoveryTimer != null)
+        await _disposeCts.CancelAsync().ConfigureAwait(false);
+
+        if (_discoveryLoop != null)
         {
-            await _discoveryTimer.DisposeAsync().ConfigureAwait(false);
+            await _discoveryLoop.ConfigureAwait(false);
         }
     }
 
-    private async Task DiscoverEndpoints()
+    private async Task DiscoverEndpoints(ByteString snapshotHash)
     {
         try
         {
@@ -163,15 +190,26 @@ internal sealed class Driver : BaseDriver
 
             var client = new DiscoveryService.DiscoveryServiceClient(channel);
 
-            var request = new ListEndpointsRequest { Database = Settings.Database };
-            var grpcSettings = new GrpcRequestSettings { TransportTimeout = DiscoveryTimeout };
+            var request = new ListEndpointsRequest { Database = Settings.Database, SnapshotHash = snapshotHash };
+            var grpcSettings = new GrpcRequestSettings
+            {
+                TransportTimeout = snapshotHash.IsEmpty ? DiscoveryTimeout : DiscoveryInterval,
+                CancellationToken = _disposeCts.Token
+            };
 
             var options = await GetCallOptions(grpcSettings, EndpointInfo).ConfigureAwait(false);
             // Observability adoption is reported only on Discovery; regular RPCs keep the base header.
             options.Headers!.AppendObservabilityChain();
 
-            var response = await client.ListEndpointsAsync(request: request, options: options)
-                .ResponseAsync.ConfigureAwait(false);
+            using var call = client.ListEndpointsAsync(request: request, options: options);
+            if (!snapshotHash.IsEmpty &&
+                await Task.WhenAny(call.ResponseAsync, _wakeUp.Task).ConfigureAwait(false) != call.ResponseAsync)
+            {
+                Logger.LogDebug("Endpoint discovery long polling is interrupted");
+                return;
+            }
+
+            var response = await call.ResponseAsync.ConfigureAwait(false);
 
             var operation = response.Operation;
             if (operation.Status.IsNotSuccess())
@@ -233,6 +271,15 @@ internal sealed class Driver : BaseDriver
                 discoveredEndpoints,
                 preferredLocation
             )).ConfigureAwait(false);
+
+            // The same hash means that the server didn't wait for changes, the periodic discovery is used
+            _snapshotHash = resultProto.SnapshotHash.Equals(snapshotHash)
+                ? ByteString.Empty
+                : resultProto.SnapshotHash;
+        }
+        catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !snapshotHash.IsEmpty)
+        {
+            Logger.LogDebug("Endpoint discovery long polling finished without changes");
         }
         catch (RpcException e)
         {
