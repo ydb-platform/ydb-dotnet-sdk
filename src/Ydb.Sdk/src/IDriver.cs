@@ -161,15 +161,16 @@ public interface IServerStream<out TResponse> : IDisposable
 /// BaseDriver provides the core implementation for YDB drivers including gRPC channel management,
 /// authentication handling, request metadata management, and error handling.
 /// </remarks>
-internal abstract class BaseDriver : IDriver
+internal abstract class BaseDriver<T> : IDriver where T : ChannelBase, IDisposable
 {
     private readonly ICredentialsProvider? _credentialsProvider;
 
-    protected readonly DriverConfig Config;
+    protected readonly YdbConnectionStringBuilder Settings;
+    protected readonly EndpointInfo EndpointInfo;
     protected readonly ILogger Logger;
 
-    internal readonly GrpcChannelFactory GrpcChannelFactory;
-    internal readonly ChannelPool<GrpcChannel> ChannelPool;
+    internal readonly IChannelFactory<T> ChannelFactory;
+    internal readonly ChannelPool<T> ChannelPool;
 
     private readonly object _ownerLock = new();
 
@@ -177,24 +178,30 @@ internal abstract class BaseDriver : IDriver
     private volatile int _disposed;
 
     internal BaseDriver(
-        DriverConfig config,
-        ILoggerFactory loggerFactory,
+        YdbConnectionStringBuilder settings,
+        IChannelFactory<T> channelFactory,
         ILogger logger
     )
     {
-        Config = config;
+        Settings = settings;
+        EndpointInfo = settings.EndpointInfo;
         Logger = logger;
-        LoggerFactory = loggerFactory;
+        LoggerFactory = settings.LoggerFactory;
 
-        GrpcChannelFactory = new GrpcChannelFactory(LoggerFactory, Config);
-        ChannelPool = new ChannelPool<GrpcChannel>(LoggerFactory, GrpcChannelFactory);
+        ChannelFactory = channelFactory;
+        ChannelPool = new ChannelPool<T>(LoggerFactory, ChannelFactory);
 
-        _credentialsProvider = Config.User != null
+        _credentialsProvider = settings.User != null
             ? new CachedCredentialsProvider(
-                new StaticCredentialsAuthClient(Config, GrpcChannelFactory),
+                new StaticCredentialsAuthClient<T>(settings, ChannelFactory),
                 LoggerFactory
             )
-            : Config.Credentials;
+            : settings.CredentialsProvider ?? (settings.EnableMetadataCredentials
+                ? CredentialsProviderUtils.LoadMetadataProvider(LoggerFactory)
+                : settings.ServiceAccountKeyFilePath != null
+                    ? CredentialsProviderUtils.LoadServiceAccountProvider(settings.ServiceAccountKeyFilePath,
+                        LoggerFactory)
+                    : null);
     }
 
     /// <inheritdoc />
@@ -289,7 +296,7 @@ internal abstract class BaseDriver : IDriver
 
     protected async ValueTask<CallOptions> GetCallOptions(GrpcRequestSettings settings, EndpointInfo endpointInfo)
     {
-        var meta = Config.GetCallMetadata;
+        var meta = Settings.CallMetadata;
 
         if (_credentialsProvider != null)
         {
@@ -309,9 +316,9 @@ internal abstract class BaseDriver : IDriver
             {
                 // https://opentelemetry.io/docs/specs/semconv/db/database-spans/
                 dbActivity.SetTag("db.system.name", "ydb");
-                dbActivity.SetTag("db.namespace", Config.Database);
-                dbActivity.SetTag("server.address", Config.EndpointInfo.Host);
-                dbActivity.SetTag("server.port", Config.EndpointInfo.Port);
+                dbActivity.SetTag("db.namespace", Settings.Database);
+                dbActivity.SetTag("server.address", EndpointInfo.Host);
+                dbActivity.SetTag("server.port", EndpointInfo.Port);
                 dbActivity.SetTag("network.peer.address", endpointInfo.Host);
                 dbActivity.SetTag("network.peer.port", endpointInfo.Port);
 
@@ -356,7 +363,7 @@ internal abstract class BaseDriver : IDriver
     }
 
     public bool IsDisposed => _disposed == 1;
-    public string Database => Config.Database;
+    public string Database => Settings.Database;
 
     public async ValueTask DisposeAsync()
     {

@@ -1,7 +1,6 @@
 ﻿using System.Collections.Immutable;
 using Grpc.Core;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Ydb.Discovery;
 using Ydb.Discovery.V1;
 using Ydb.Sdk.Ado;
@@ -20,10 +19,13 @@ namespace Ydb.Sdk;
 /// The Driver class provides the primary interface for connecting to YDB clusters.
 /// It automatically discovers available endpoints and manages gRPC connections.
 /// </remarks>
-internal sealed class Driver : BaseDriver
+internal sealed class Driver<T> : BaseDriver<T> where T : ChannelBase, IDisposable
 {
     private static readonly YdbRetryPolicyExecutor DiscoveryRetryPolicy =
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Driver.Initialize");
+
+    private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan DiscoveryTimeout = TimeSpan.FromSeconds(10);
 
     private readonly EndpointPool _endpointPool;
     private readonly EndpointLocalDcDetector _endpointLocalDcDetector;
@@ -33,12 +35,10 @@ internal sealed class Driver : BaseDriver
     /// <summary>
     /// Initializes a new instance of the Driver class.
     /// </summary>
-    /// <param name="config">Driver configuration settings.</param>
-    /// <param name="loggerFactory">Optional logger factory for logging. If null, NullLoggerFactory will be used.</param>
-    private Driver(DriverConfig config, ILoggerFactory? loggerFactory = null) : base(config,
-        loggerFactory ?? NullLoggerFactory.Instance,
-        (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<Driver>()
-    )
+    /// <param name="settings">Snapshot of the connection settings.</param>
+    /// <param name="channelFactory">Factory of the gRPC channels.</param>
+    private Driver(YdbConnectionStringBuilder settings, IChannelFactory<T> channelFactory)
+        : base(settings, channelFactory, settings.LoggerFactory.CreateLogger("Ydb.Sdk.Driver"))
     {
         _endpointPool = new EndpointPool(LoggerFactory);
         _endpointLocalDcDetector = new EndpointLocalDcDetector(LoggerFactory);
@@ -47,13 +47,16 @@ internal sealed class Driver : BaseDriver
     /// <summary>
     /// Creates and initializes a new Driver instance in one operation.
     /// </summary>
-    /// <param name="config">Driver configuration settings.</param>
-    /// <param name="loggerFactory">Optional logger factory for logging. If null, NullLoggerFactory will be used.</param>
+    /// <param name="settings">Snapshot of the connection settings.</param>
+    /// <param name="channelFactory">Factory of the gRPC channels.</param>
     /// <returns>A fully initialized Driver instance ready for use.</returns>
     /// <exception cref="YdbException">Thrown when endpoint discovery fails after all retry attempts.</exception>
-    public static async Task<Driver> CreateInitialized(DriverConfig config, ILoggerFactory? loggerFactory = null)
+    public static async Task<Driver<T>> CreateInitialized(
+        YdbConnectionStringBuilder settings,
+        IChannelFactory<T> channelFactory
+    )
     {
-        var driver = new Driver(config, loggerFactory);
+        var driver = new Driver<T>(settings, channelFactory);
         await driver.Initialize().ConfigureAwait(false);
         return driver;
     }
@@ -76,8 +79,8 @@ internal sealed class Driver : BaseDriver
             _discoveryTimer = new Timer(
                 OnDiscoveryTimer,
                 null,
-                Config.EndpointDiscoveryInterval,
-                Config.EndpointDiscoveryInterval
+                DiscoveryInterval,
+                DiscoveryInterval
             );
         }).ConfigureAwait(false);
     }
@@ -137,7 +140,7 @@ internal sealed class Driver : BaseDriver
         Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
 
         // Reset timer to trigger discovery sooner, ensuring single-threaded execution through timer callback
-        _discoveryTimer?.Change(TimeSpan.Zero, Config.EndpointDiscoveryInterval);
+        _discoveryTimer?.Change(TimeSpan.Zero, DiscoveryInterval);
     }
 
     /// <summary>
@@ -155,14 +158,14 @@ internal sealed class Driver : BaseDriver
     {
         try
         {
-            using var channel = GrpcChannelFactory.CreateChannel(Config.Endpoint);
+            using var channel = ChannelFactory.CreateChannel(EndpointInfo.Endpoint);
 
             var client = new DiscoveryService.DiscoveryServiceClient(channel);
 
-            var request = new ListEndpointsRequest { Database = Config.Database };
-            var grpcSettings = new GrpcRequestSettings { TransportTimeout = Config.EndpointDiscoveryTimeout };
+            var request = new ListEndpointsRequest { Database = Settings.Database };
+            var grpcSettings = new GrpcRequestSettings { TransportTimeout = DiscoveryTimeout };
 
-            var options = await GetCallOptions(grpcSettings, Config.EndpointInfo).ConfigureAwait(false);
+            var options = await GetCallOptions(grpcSettings, EndpointInfo).ConfigureAwait(false);
             // Observability adoption is reported only on Discovery; regular RPCs keep the base header.
             options.Headers!.AppendObservabilityChain();
 
@@ -181,11 +184,12 @@ internal sealed class Driver : BaseDriver
             ).ToImmutableList();
 
             string? preferredLocation = null;
-            if (Config.EnablePreferNearestDcBalancing)
+            if (Settings.EnablePreferNearestDcBalancing)
             {
                 try
                 {
-                    using var nearestDcCts = new CancellationTokenSource(Config.ConnectTimeout);
+                    using var nearestDcCts =
+                        new CancellationTokenSource(GrpcChannelFactory.Seconds(Settings.ConnectTimeout));
                     var detectedLocation = await _endpointLocalDcDetector.DetectNearestLocationDc(
                         discoveredEndpoints,
                         nearestDcCts.Token

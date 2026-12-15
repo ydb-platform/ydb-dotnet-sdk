@@ -4,8 +4,10 @@ using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Grpc.Net.Client;
 using Ydb.Sdk.Auth;
 using Ydb.Sdk.Internal;
+using Ydb.Sdk.Pool;
 using Ydb.Sdk.Transport;
 
 namespace Ydb.Sdk.Ado;
@@ -824,46 +826,43 @@ public sealed class YdbConnectionStringBuilder : DbConnectionStringBuilder, IDri
         }
     }
 
+    internal EndpointInfo EndpointInfo => new(0, UseTls, Host, (uint)Port, "Unknown");
+
+    /// <summary>
+    /// <c>x-ydb-sdk-build-info</c> value for every call (base SDK token plus the client chain).
+    /// Observability adoption tokens are appended only on Discovery via <c>AppendObservabilityChain</c>.
+    /// </summary>
+    internal Grpc.Core.Metadata CallMetadata => new()
+    {
+        { Metadata.RpcDatabaseHeader, Database },
+        { Metadata.RpcClientPid, ProcessId },
+        {
+            Metadata.RpcSdkInfoHeader, ClientInfo is null
+                ? $"ydb-dotnet-sdk/{YdbSdkVersion.Value};{Metadata.AdoNetClientInfo}"
+                : $"ydb-dotnet-sdk/{YdbSdkVersion.Value};{Metadata.AdoNetClientInfo};{ClientInfo}"
+        }
+    };
+
+    private static readonly string ProcessId = Environment.ProcessId.ToString();
+
+    // The driver works with a snapshot of the settings, as NpgsqlDataSource does
+    internal YdbConnectionStringBuilder Clone() => new(ConnectionString)
+    {
+        LoggerFactory = LoggerFactory,
+        CredentialsProvider = CredentialsProvider,
+        ServerCertificates = ServerCertificates,
+        Proxy = Proxy,
+        ClientInfo = ClientInfo
+    };
+
     async Task<IDriver> IDriverFactory.CreateAsync()
     {
-        var driverConfig = new DriverConfig(
-            useTls: UseTls,
-            host: Host,
-            port: (uint)Port,
-            database: Database,
-            credentials: CredentialsProvider ?? (EnableMetadataCredentials
-                ? CredentialsProviderUtils.LoadMetadataProvider(LoggerFactory)
-                : ServiceAccountKeyFilePath != null
-                    ? CredentialsProviderUtils.LoadServiceAccountProvider(ServiceAccountKeyFilePath, LoggerFactory)
-                    : null),
-            customServerCertificate: RootCertificate != null
-                ? X509Certificate.CreateFromCertFile(RootCertificate)
-                : null,
-            customServerCertificates: ServerCertificates,
-            clientInfo: ClientInfo is null ? Metadata.AdoNetClientInfo : $"{Metadata.AdoNetClientInfo};{ClientInfo}"
-        )
-        {
-            ConnectTimeout = ConnectTimeout == 0
-                ? Timeout.InfiniteTimeSpan
-                : TimeSpan.FromSeconds(ConnectTimeout),
-            KeepAlivePingDelay = KeepAlivePingDelay == 0
-                ? Timeout.InfiniteTimeSpan
-                : TimeSpan.FromSeconds(KeepAlivePingDelay),
-            KeepAlivePingTimeout = KeepAlivePingTimeout == 0
-                ? Timeout.InfiniteTimeSpan
-                : TimeSpan.FromSeconds(KeepAlivePingTimeout),
-            User = User,
-            Password = Password,
-            EnableMultipleHttp2Connections = EnableMultipleHttp2Connections,
-            MaxSendMessageSize = MaxSendMessageSize,
-            MaxReceiveMessageSize = MaxReceiveMessageSize,
-            EnablePreferNearestDcBalancing = EnablePreferNearestDcBalancing,
-            Proxy = Proxy
-        };
+        var settings = Clone();
 
         return DisableDiscovery
-            ? new DirectGrpcChannelDriver(driverConfig, LoggerFactory)
-            : await Driver.CreateInitialized(driverConfig, LoggerFactory).ConfigureAwait(false);
+            ? new DirectGrpcChannelDriver(settings)
+            : await Driver<GrpcChannel>.CreateInitialized(settings, new GrpcChannelFactory(settings))
+                .ConfigureAwait(false);
     }
 
     public override void Clear()

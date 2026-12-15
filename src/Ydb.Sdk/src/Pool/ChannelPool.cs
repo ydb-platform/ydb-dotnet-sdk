@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
+using Ydb.Sdk.Ado;
 
 namespace Ydb.Sdk.Pool;
 
@@ -69,17 +70,24 @@ public interface IChannelFactory<out T> where T : ChannelBase, IDisposable
 
 internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
 {
-    private readonly ILoggerFactory _loggerFactory;
+    private readonly YdbConnectionStringBuilder _settings;
     private readonly ILogger<GrpcChannelFactory> _logger;
-    private readonly DriverConfig _config;
+    private readonly X509Certificate2Collection _serverCertificates = [];
 
-    private X509Certificate2Collection ServerCertificates => _config.CustomServerCertificates;
-
-    internal GrpcChannelFactory(ILoggerFactory loggerFactory, DriverConfig config)
+    internal GrpcChannelFactory(YdbConnectionStringBuilder settings)
     {
-        _loggerFactory = loggerFactory;
-        _logger = loggerFactory.CreateLogger<GrpcChannelFactory>();
-        _config = config;
+        _settings = settings;
+        _logger = settings.LoggerFactory.CreateLogger<GrpcChannelFactory>();
+
+        if (settings.RootCertificate != null)
+        {
+            _serverCertificates.Add(new X509Certificate2(X509Certificate.CreateFromCertFile(settings.RootCertificate)));
+        }
+
+        if (settings.ServerCertificates != null)
+        {
+            _serverCertificates.AddRange(settings.ServerCertificates);
+        }
     }
 
     public GrpcChannel CreateChannel(string endpoint)
@@ -88,25 +96,25 @@ internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
 
         var channelOptions = new GrpcChannelOptions
         {
-            LoggerFactory = _loggerFactory,
+            LoggerFactory = _settings.LoggerFactory,
             DisposeHttpClient = true,
-            MaxSendMessageSize = _config.MaxSendMessageSize,
-            MaxReceiveMessageSize = _config.MaxReceiveMessageSize
+            MaxSendMessageSize = _settings.MaxSendMessageSize,
+            MaxReceiveMessageSize = _settings.MaxReceiveMessageSize
         };
 
         var httpHandler = new SocketsHttpHandler
         {
-            ConnectTimeout = _config.ConnectTimeout,
+            ConnectTimeout = Seconds(_settings.ConnectTimeout),
             // https://github.com/grpc/proposal/blob/master/A8-client-side-keepalive.md
-            KeepAlivePingDelay = _config.KeepAlivePingDelay,
-            KeepAlivePingTimeout = _config.KeepAlivePingTimeout,
+            KeepAlivePingDelay = Seconds(_settings.KeepAlivePingDelay),
+            KeepAlivePingTimeout = Seconds(_settings.KeepAlivePingTimeout),
             KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
-            EnableMultipleHttp2Connections = _config.EnableMultipleHttp2Connections
+            EnableMultipleHttp2Connections = _settings.EnableMultipleHttp2Connections
         };
 
-        if (_config.Proxy is not null)
+        if (_settings.Proxy is not null)
         {
-            httpHandler.Proxy = _config.Proxy;
+            httpHandler.Proxy = _settings.Proxy;
             httpHandler.UseProxy = true;
         }
 
@@ -115,7 +123,7 @@ internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
 
         channelOptions.HttpHandler = httpHandler;
 
-        if (ServerCertificates.Count == 0)
+        if (_serverCertificates.Count == 0)
         {
             return GrpcChannel.ForAddress(endpoint, channelOptions);
         }
@@ -136,10 +144,10 @@ internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
                 try
                 {
                     chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
-                    chain.ChainPolicy.ExtraStore.AddRange(ServerCertificates);
+                    chain.ChainPolicy.ExtraStore.AddRange(_serverCertificates);
 
                     return chain.Build(new X509Certificate2(certificate)) &&
-                           chain.ChainElements.Any(chainElement => ServerCertificates.Any(trustedCert =>
+                           chain.ChainElements.Any(chainElement => _serverCertificates.Any(trustedCert =>
                                chainElement.Certificate.Thumbprint == trustedCert.Thumbprint));
                 }
                 catch (Exception e)
@@ -152,4 +160,7 @@ internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
 
         return GrpcChannel.ForAddress(endpoint, channelOptions);
     }
+
+    internal static TimeSpan Seconds(int seconds) =>
+        seconds == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(seconds);
 }

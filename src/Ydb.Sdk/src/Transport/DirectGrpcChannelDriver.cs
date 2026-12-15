@@ -1,13 +1,16 @@
 using Grpc.Core;
+using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
+using Ydb.Sdk.Ado;
 using Ydb.Sdk.Pool;
 
 namespace Ydb.Sdk.Transport;
 
-internal class DirectGrpcChannelDriver(DriverConfig driverConfig, ILoggerFactory loggerFactory)
-    : BaseDriver(driverConfig, loggerFactory, loggerFactory.CreateLogger<DirectGrpcChannelDriver>())
+internal class DirectGrpcChannelDriver(YdbConnectionStringBuilder settings)
+    : BaseDriver<GrpcChannel>(settings, new GrpcChannelFactory(settings),
+        settings.LoggerFactory.CreateLogger<DirectGrpcChannelDriver>())
 {
-    protected override EndpointInfo GetEndpoint(long nodeId) => Config.EndpointInfo;
+    protected override EndpointInfo GetEndpoint(long nodeId) => EndpointInfo;
 
     protected override void OnRpcError(EndpointInfo endpointInfo, RpcException e)
     {
