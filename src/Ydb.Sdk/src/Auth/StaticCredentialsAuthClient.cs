@@ -1,5 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
-using Grpc.Core;
+using Grpc.Net.Client;
 using Ydb.Auth;
 using Ydb.Auth.V1;
 using Ydb.Sdk.Ado;
@@ -9,21 +9,21 @@ using Ydb.Sdk.Pool;
 
 namespace Ydb.Sdk.Auth;
 
-internal class StaticCredentialsAuthClient<T> : IAuthClient where T : ChannelBase, IDisposable
+internal class StaticCredentialsAuthClient : IAuthClient
 {
-    private readonly YdbRetryPolicyExecutor _retryPolicyExecutor =
+    private static readonly YdbRetryPolicyExecutor RetryPolicyExecutor =
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Login");
 
     private readonly YdbConnectionStringBuilder _settings;
-    private readonly IChannelFactory<T> _channelFactory;
+    private readonly IChannelFactory<GrpcChannel> _channelFactory;
 
-    internal StaticCredentialsAuthClient(YdbConnectionStringBuilder settings, IChannelFactory<T> channelFactory)
+    internal StaticCredentialsAuthClient(YdbConnectionStringBuilder settings, IChannelFactory<GrpcChannel> channelFactory)
     {
         _settings = settings;
         _channelFactory = channelFactory;
     }
 
-    public Task<TokenResponse> FetchToken() => _retryPolicyExecutor.ExecuteAsync(async _ =>
+    public Task<TokenResponse> FetchToken() => RetryPolicyExecutor.ExecuteAsync(async _ =>
     {
         var token = await Login().ConfigureAwait(false);
 

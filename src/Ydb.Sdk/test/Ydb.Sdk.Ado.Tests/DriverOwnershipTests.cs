@@ -1,6 +1,5 @@
 using System.Reflection;
 using Grpc.Core;
-using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -11,7 +10,7 @@ namespace Ydb.Sdk.Ado.Tests;
 public class DriverOwnershipTests
 {
     private static readonly FieldInfo OwnerCountField =
-        typeof(BaseDriver<GrpcChannel>).GetField("_ownerCount", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        typeof(BaseDriver).GetField("_ownerCount", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
     [Fact]
     public async Task BaseDriver_ConcurrentDisposeAndRegisterOwner_NoDisposedWithOwners()
@@ -40,7 +39,7 @@ public class DriverOwnershipTests
         }
     }
 
-    private sealed class TestDriver() : BaseDriver<GrpcChannel>(
+    private sealed class TestDriver() : BaseDriver(
         new YdbConnectionStringBuilder(),
         new GrpcChannelFactory(new YdbConnectionStringBuilder()),
         NullLoggerFactory.Instance.CreateLogger<TestDriver>()

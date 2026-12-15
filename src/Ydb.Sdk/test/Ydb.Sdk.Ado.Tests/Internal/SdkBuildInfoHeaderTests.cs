@@ -1,6 +1,5 @@
 using System.Reflection;
 using Grpc.Core;
-using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenTelemetry.Metrics;
@@ -135,14 +134,14 @@ public class SdkBuildInfoHeaderTests
     private static Metadata CreateHeadersWithSdkBuildInfo(string? clientInfo) =>
         new YdbConnectionStringBuilder { ClientInfo = clientInfo }.CallMetadata;
 
-    private sealed class TestDriver(string? clientInfo) : BaseDriver<GrpcChannel>(
+    private sealed class TestDriver(string? clientInfo) : BaseDriver(
         new YdbConnectionStringBuilder { ClientInfo = clientInfo },
         new GrpcChannelFactory(new YdbConnectionStringBuilder()),
         NullLoggerFactory.Instance.CreateLogger<TestDriver>())
     {
         public async ValueTask<CallOptions> InvokeGetCallOptions(GrpcRequestSettings settings)
         {
-            var method = typeof(BaseDriver<GrpcChannel>).GetMethod("GetCallOptions",
+            var method = typeof(BaseDriver).GetMethod("GetCallOptions",
                 BindingFlags.Instance | BindingFlags.NonPublic)!;
 
             var endpoint = new EndpointInfo(0, false, "localhost", 2136, "Unknown");

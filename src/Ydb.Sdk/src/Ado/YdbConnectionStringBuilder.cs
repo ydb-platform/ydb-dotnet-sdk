@@ -2,7 +2,6 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
-using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Ydb.Sdk.Auth;
@@ -863,7 +862,7 @@ public sealed class YdbConnectionStringBuilder : DbConnectionStringBuilder, IDri
 
         return DisableDiscovery
             ? new DirectGrpcChannelDriver(settings)
-            : await Driver<GrpcChannel>.CreateInitialized(settings, new GrpcChannelFactory(settings))
+            : await Driver.CreateInitialized(settings, new GrpcChannelFactory(settings))
                 .ConfigureAwait(false);
     }
 

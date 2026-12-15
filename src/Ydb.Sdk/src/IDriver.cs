@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Grpc.Core;
+using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
 using Ydb.Sdk.Ado;
 using Ydb.Sdk.Auth;
@@ -160,7 +161,7 @@ public interface IServerStream<out TResponse> : IDisposable
 /// BaseDriver provides the core implementation for YDB drivers including gRPC channel management,
 /// authentication handling, request metadata management, and error handling.
 /// </remarks>
-internal abstract class BaseDriver<T> : IDriver where T : ChannelBase, IDisposable
+internal abstract class BaseDriver : IDriver
 {
     private readonly ICredentialsProvider? _credentialsProvider;
 
@@ -168,8 +169,8 @@ internal abstract class BaseDriver<T> : IDriver where T : ChannelBase, IDisposab
     protected readonly EndpointInfo EndpointInfo;
     protected readonly ILogger Logger;
 
-    internal readonly IChannelFactory<T> ChannelFactory;
-    internal readonly ChannelPool<T> ChannelPool;
+    internal readonly IChannelFactory<GrpcChannel> ChannelFactory;
+    internal readonly ChannelPool<GrpcChannel> ChannelPool;
 
     private readonly object _ownerLock = new();
 
@@ -178,7 +179,7 @@ internal abstract class BaseDriver<T> : IDriver where T : ChannelBase, IDisposab
 
     internal BaseDriver(
         YdbConnectionStringBuilder settings,
-        IChannelFactory<T> channelFactory,
+        IChannelFactory<GrpcChannel> channelFactory,
         ILogger logger
     )
     {
@@ -188,11 +189,11 @@ internal abstract class BaseDriver<T> : IDriver where T : ChannelBase, IDisposab
         LoggerFactory = settings.LoggerFactory;
 
         ChannelFactory = channelFactory;
-        ChannelPool = new ChannelPool<T>(LoggerFactory, ChannelFactory);
+        ChannelPool = new ChannelPool<GrpcChannel>(LoggerFactory, ChannelFactory);
 
         _credentialsProvider = settings.User != null
             ? new CachedCredentialsProvider(
-                new StaticCredentialsAuthClient<T>(settings, ChannelFactory),
+                new StaticCredentialsAuthClient(settings, ChannelFactory),
                 LoggerFactory
             )
             : settings.CredentialsProvider ?? (settings.EnableMetadataCredentials
