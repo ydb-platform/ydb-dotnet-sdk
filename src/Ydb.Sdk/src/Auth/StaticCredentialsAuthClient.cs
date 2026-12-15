@@ -11,7 +11,7 @@ namespace Ydb.Sdk.Auth;
 
 internal class StaticCredentialsAuthClient<T> : IAuthClient where T : ChannelBase, IDisposable
 {
-    private static readonly YdbRetryPolicyExecutor RetryPolicyExecutor =
+    private readonly YdbRetryPolicyExecutor _retryPolicyExecutor =
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Login");
 
     private readonly YdbConnectionStringBuilder _settings;
@@ -23,7 +23,7 @@ internal class StaticCredentialsAuthClient<T> : IAuthClient where T : ChannelBas
         _channelFactory = channelFactory;
     }
 
-    public Task<TokenResponse> FetchToken() => RetryPolicyExecutor.ExecuteAsync(async _ =>
+    public Task<TokenResponse> FetchToken() => _retryPolicyExecutor.ExecuteAsync(async _ =>
     {
         var token = await Login().ConfigureAwait(false);
 

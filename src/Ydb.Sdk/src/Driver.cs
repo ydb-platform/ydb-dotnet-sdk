@@ -21,11 +21,11 @@ namespace Ydb.Sdk;
 /// </remarks>
 internal sealed class Driver<T> : BaseDriver<T> where T : ChannelBase, IDisposable
 {
-    private static readonly YdbRetryPolicyExecutor DiscoveryRetryPolicy =
+    private readonly YdbRetryPolicyExecutor _discoveryRetryPolicy =
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Driver.Initialize");
 
-    private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan DiscoveryTimeout = TimeSpan.FromSeconds(10);
+    private readonly TimeSpan _discoveryInterval = TimeSpan.FromMinutes(1);
+    private readonly TimeSpan _discoveryTimeout = TimeSpan.FromSeconds(10);
 
     private readonly EndpointPool _endpointPool;
     private readonly EndpointLocalDcDetector _endpointLocalDcDetector;
@@ -73,14 +73,14 @@ internal sealed class Driver<T> : BaseDriver<T> where T : ChannelBase, IDisposab
     {
         Logger.LogInformation("Started initial endpoint discovery");
 
-        await DiscoveryRetryPolicy.ExecuteAsync(async _ =>
+        await _discoveryRetryPolicy.ExecuteAsync(async _ =>
         {
             await DiscoverEndpoints().ConfigureAwait(false);
             _discoveryTimer = new Timer(
                 OnDiscoveryTimer,
                 null,
-                DiscoveryInterval,
-                DiscoveryInterval
+                _discoveryInterval,
+                _discoveryInterval
             );
         }).ConfigureAwait(false);
     }
@@ -140,7 +140,7 @@ internal sealed class Driver<T> : BaseDriver<T> where T : ChannelBase, IDisposab
         Logger.LogInformation("Too many pessimized endpoints, initiated endpoint rediscovery.");
 
         // Reset timer to trigger discovery sooner, ensuring single-threaded execution through timer callback
-        _discoveryTimer?.Change(TimeSpan.Zero, DiscoveryInterval);
+        _discoveryTimer?.Change(TimeSpan.Zero, _discoveryInterval);
     }
 
     /// <summary>
@@ -163,7 +163,7 @@ internal sealed class Driver<T> : BaseDriver<T> where T : ChannelBase, IDisposab
             var client = new DiscoveryService.DiscoveryServiceClient(channel);
 
             var request = new ListEndpointsRequest { Database = Settings.Database };
-            var grpcSettings = new GrpcRequestSettings { TransportTimeout = DiscoveryTimeout };
+            var grpcSettings = new GrpcRequestSettings { TransportTimeout = _discoveryTimeout };
 
             var options = await GetCallOptions(grpcSettings, EndpointInfo).ConfigureAwait(false);
             // Observability adoption is reported only on Discovery; regular RPCs keep the base header.
