@@ -40,8 +40,8 @@ public class DriverOwnershipTests
     }
 
     private sealed class TestDriver() : BaseDriver(
-        new DriverConfig(false, "localhost", 2136, "/local"),
-        NullLoggerFactory.Instance,
+        new YdbConnectionStringBuilder(),
+        new GrpcChannelFactory(new YdbConnectionStringBuilder()),
         NullLoggerFactory.Instance.CreateLogger<TestDriver>()
     )
     {
