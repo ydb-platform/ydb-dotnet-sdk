@@ -2,13 +2,15 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Grpc.Net.Client;
 using Ydb.Sdk.Auth;
 using Ydb.Sdk.Internal;
 using Ydb.Sdk.Pool;
 using Ydb.Sdk.Transport;
+using Metadata = Grpc.Core.Metadata;
+using YdbMetadata = Ydb.Sdk.Internal.Metadata;
 
 namespace Ydb.Sdk.Ado;
 
@@ -832,14 +834,14 @@ public sealed class YdbConnectionStringBuilder : DbConnectionStringBuilder, IDri
     /// <c>x-ydb-sdk-build-info</c> value for every call (base SDK token plus the client chain).
     /// Observability adoption tokens are appended only on Discovery via <c>AppendObservabilityChain</c>.
     /// </summary>
-    internal Grpc.Core.Metadata CallMetadata => new()
+    internal Metadata CallMetadata => new()
     {
-        { Metadata.RpcDatabaseHeader, Database },
-        { Metadata.RpcClientPid, ProcessId },
+        { YdbMetadata.RpcDatabaseHeader, Database },
+        { YdbMetadata.RpcClientPid, ProcessId },
         {
-            Metadata.RpcSdkInfoHeader, ClientInfo is null
-                ? $"ydb-dotnet-sdk/{YdbSdkVersion.Value};{Metadata.AdoNetClientInfo}"
-                : $"ydb-dotnet-sdk/{YdbSdkVersion.Value};{Metadata.AdoNetClientInfo};{ClientInfo}"
+            YdbMetadata.RpcSdkInfoHeader, ClientInfo is null
+                ? $"ydb-dotnet-sdk/{YdbSdkVersion.Value};{YdbMetadata.AdoNetClientInfo}"
+                : $"ydb-dotnet-sdk/{YdbSdkVersion.Value};{YdbMetadata.AdoNetClientInfo};{ClientInfo}"
         }
     };
 
