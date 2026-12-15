@@ -105,10 +105,10 @@ internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
 
         var httpHandler = new SocketsHttpHandler
         {
-            ConnectTimeout = TimeSpanUtils.Seconds(_settings.ConnectTimeout),
+            ConnectTimeout = _settings.ConnectTimeout.Seconds(),
             // https://github.com/grpc/proposal/blob/master/A8-client-side-keepalive.md
-            KeepAlivePingDelay = TimeSpanUtils.Seconds(_settings.KeepAlivePingDelay),
-            KeepAlivePingTimeout = TimeSpanUtils.Seconds(_settings.KeepAlivePingTimeout),
+            KeepAlivePingDelay = _settings.KeepAlivePingDelay.Seconds(),
+            KeepAlivePingTimeout = _settings.KeepAlivePingTimeout.Seconds(),
             KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
             EnableMultipleHttp2Connections = _settings.EnableMultipleHttp2Connections
         };
