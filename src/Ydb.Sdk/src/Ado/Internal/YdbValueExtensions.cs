@@ -1,5 +1,6 @@
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
+using Ydb.Sdk.Internal;
 
 namespace Ydb.Sdk.Ado.Internal;
 

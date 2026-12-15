@@ -5,6 +5,7 @@ using Grpc.Core;
 using Grpc.Net.Client;
 using Microsoft.Extensions.Logging;
 using Ydb.Sdk.Ado;
+using Ydb.Sdk.Internal;
 
 namespace Ydb.Sdk.Pool;
 
@@ -104,10 +105,10 @@ internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
 
         var httpHandler = new SocketsHttpHandler
         {
-            ConnectTimeout = Seconds(_settings.ConnectTimeout),
+            ConnectTimeout = TimeSpanUtils.Seconds(_settings.ConnectTimeout),
             // https://github.com/grpc/proposal/blob/master/A8-client-side-keepalive.md
-            KeepAlivePingDelay = Seconds(_settings.KeepAlivePingDelay),
-            KeepAlivePingTimeout = Seconds(_settings.KeepAlivePingTimeout),
+            KeepAlivePingDelay = TimeSpanUtils.Seconds(_settings.KeepAlivePingDelay),
+            KeepAlivePingTimeout = TimeSpanUtils.Seconds(_settings.KeepAlivePingTimeout),
             KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
             EnableMultipleHttp2Connections = _settings.EnableMultipleHttp2Connections
         };
@@ -160,7 +161,4 @@ internal class GrpcChannelFactory : IChannelFactory<GrpcChannel>
 
         return GrpcChannel.ForAddress(endpoint, channelOptions);
     }
-
-    internal static TimeSpan Seconds(int seconds) =>
-        seconds == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(seconds);
 }

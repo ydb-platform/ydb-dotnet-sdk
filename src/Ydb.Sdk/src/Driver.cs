@@ -189,7 +189,7 @@ internal sealed class Driver<T> : BaseDriver<T> where T : ChannelBase, IDisposab
                 try
                 {
                     using var nearestDcCts =
-                        new CancellationTokenSource(GrpcChannelFactory.Seconds(Settings.ConnectTimeout));
+                        new CancellationTokenSource(TimeSpanUtils.Seconds(Settings.ConnectTimeout));
                     var detectedLocation = await _endpointLocalDcDetector.DetectNearestLocationDc(
                         discoveredEndpoints,
                         nearestDcCts.Token
