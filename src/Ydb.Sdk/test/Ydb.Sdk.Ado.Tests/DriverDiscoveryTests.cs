@@ -102,6 +102,17 @@ public class DriverDiscoveryTests
     }
 
     [Fact]
+    public async Task LongPoll_RunsFullDiscoveryAtOnce_WhenServerAborts()
+    {
+        await using var driver = await StartDriver(H1, 1);
+
+        (await _server.NextCall()).Reply(new Operations.Operation
+            { Ready = true, Status = StatusIds.Types.StatusCode.Aborted });
+
+        Assert.True((await _server.NextCall()).Request.SnapshotHash.IsEmpty);
+    }
+
+    [Fact]
     public async Task LongPoll_IsInterrupted_WhenMostEndpointsArePessimized()
     {
         await using var driver = await StartDriver(H1, 1, 2);
@@ -232,11 +243,13 @@ public class DriverDiscoveryTests
             var result = new ListEndpointsResult { SnapshotHash = snapshotHash };
             result.Endpoints.AddRange(nodeIds.Select(nodeId =>
                 new EndpointInfo { NodeId = (uint)nodeId, Address = $"node-{nodeId}", Port = 2136 }));
-            var message = new ListEndpointsResponse
-            {
-                Operation = new Operations.Operation
-                    { Ready = true, Status = StatusIds.Types.StatusCode.Success, Result = Any.Pack(result) }
-            }.ToByteArray();
+            Reply(new Operations.Operation
+                { Ready = true, Status = StatusIds.Types.StatusCode.Success, Result = Any.Pack(result) });
+        }
+
+        public void Reply(Operations.Operation operation)
+        {
+            var message = new ListEndpointsResponse { Operation = operation }.ToByteArray();
 
             var frame = new byte[5 + message.Length];
             BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(1), message.Length);

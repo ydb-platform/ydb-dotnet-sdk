@@ -212,6 +212,15 @@ internal sealed class Driver : BaseDriver
             var response = await call.ResponseAsync.ConfigureAwait(false);
 
             var operation = response.Operation;
+            // TriggerRediscovery on the server aborts long polls: ListEndpoints is repeated at once without the hash
+            if (operation.Status == StatusIds.Types.StatusCode.Aborted && !snapshotHash.IsEmpty)
+            {
+                Logger.LogInformation("Endpoint discovery long polling is aborted by the server");
+                _snapshotHash = ByteString.Empty;
+                _wakeUp.TrySetResult();
+                return;
+            }
+
             if (operation.Status.IsNotSuccess())
             {
                 throw YdbException.FromServer(operation.Status, operation.Issues);
