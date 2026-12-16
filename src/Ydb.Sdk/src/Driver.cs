@@ -289,6 +289,12 @@ internal sealed class Driver : BaseDriver
         catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !snapshotHash.IsEmpty)
         {
             Logger.LogDebug("Endpoint discovery long polling finished without changes");
+
+            // A pessimization during the poll reset the hash: the poll already waited, the full discovery runs now
+            if (_snapshotHash.IsEmpty)
+            {
+                _wakeUp.TrySetResult();
+            }
         }
         catch (RpcException e)
         {

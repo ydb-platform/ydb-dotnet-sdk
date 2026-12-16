@@ -91,6 +91,18 @@ public class DriverDiscoveryTests
     }
 
     [Fact]
+    public async Task LongPoll_RunsFullDiscoveryAtOnce_WhenEndpointIsPessimizedDuringPoll()
+    {
+        await using var driver = await StartDriver(H1, 1, 2, 3);
+        var poll = await _server.NextCall();
+
+        driver.PessimizeNode(1);
+        poll.Fail(GrpcStatusCode.DeadlineExceeded);
+
+        Assert.True((await _server.NextCall()).Request.SnapshotHash.IsEmpty);
+    }
+
+    [Fact]
     public async Task LongPoll_AppliesChangedEndpoints_AndSendsNewSnapshotHash()
     {
         await using var driver = await StartDriver(H1, 1);
