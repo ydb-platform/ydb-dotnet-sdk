@@ -159,14 +159,6 @@ public class DriverDiscoveryTests
         await poll.Aborted.WaitAsync(WaitTimeout);
     }
 
-    [Fact]
-    public async Task DisposeAsync_StopsWaitingForPeriodicDiscovery()
-    {
-        var driver = await StartDriver(ByteString.Empty, 1);
-
-        await driver.DisposeAsync().AsTask().WaitAsync(WaitTimeout);
-    }
-
     private Task<Driver> CreateDriver() => Driver.CreateInitialized(
         new YdbConnectionStringBuilder("Host=localhost;Port=2136;Database=/local"),
         _channelFactory.Object

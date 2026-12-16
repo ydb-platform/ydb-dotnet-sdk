@@ -35,7 +35,6 @@ internal sealed class Driver : BaseDriver
     private readonly CancellationTokenSource _disposeCts = new();
 
     private volatile TaskCompletionSource _wakeUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private Task? _discoveryLoop;
     private ByteString _snapshotHash = ByteString.Empty;
 
     /// <summary>
@@ -83,22 +82,21 @@ internal sealed class Driver : BaseDriver
             .ExecuteAsync(async _ => await DiscoverEndpoints(ByteString.Empty).ConfigureAwait(false))
             .ConfigureAwait(false);
 
-        _discoveryLoop = RunDiscoveryLoop();
+        _ = RunDiscoveryLoop();
     }
 
     // Exactly one discovery is in flight: the loop sleeps until the next discovery or a wake-up
     private async Task RunDiscoveryLoop()
     {
+        var delay = _snapshotHash.IsEmpty ? DiscoveryInterval : LongPollInterval;
+
         while (true)
         {
             // The hash is fixed before the delay: a pessimization in the meantime doesn't turn the poll into
             // a full discovery that would restore the pessimized endpoints
             var snapshotHash = _snapshotHash;
             var wakeUp = _wakeUp.Task;
-            await Task.WhenAny(
-                Task.Delay(snapshotHash.IsEmpty ? DiscoveryInterval : LongPollInterval, _disposeCts.Token),
-                wakeUp
-            ).ConfigureAwait(false);
+            await Task.WhenAny(Task.Delay(delay, _disposeCts.Token), wakeUp).ConfigureAwait(false);
             if (_disposeCts.IsCancellationRequested)
             {
                 return;
@@ -107,20 +105,36 @@ internal sealed class Driver : BaseDriver
             if (wakeUp.IsCompleted)
             {
                 _wakeUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                snapshotHash = ByteString.Empty;
             }
 
             try
             {
-                await DiscoverEndpoints(wakeUp.IsCompleted ? ByteString.Empty : snapshotHash).ConfigureAwait(false);
+                await DiscoverEndpoints(snapshotHash).ConfigureAwait(false);
+                delay = _snapshotHash.IsEmpty ? DiscoveryInterval : LongPollInterval;
+            }
+            catch (YdbException e) when (e.Code == StatusCode.ClientTransportTimeout && !snapshotHash.IsEmpty)
+            {
+                Logger.LogDebug("Endpoint discovery long polling finished without changes");
+                // The poll has already waited: after a pessimization during it the full discovery runs at once
+                delay = _snapshotHash.IsEmpty ? TimeSpan.Zero : LongPollInterval;
+            }
+            catch (YdbException e) when (e.Code == StatusCode.Aborted && !snapshotHash.IsEmpty)
+            {
+                // TriggerRediscovery on the server: ListEndpoints is repeated at once without the hash
+                Logger.LogInformation("Endpoint discovery long polling is aborted by the server");
+                _snapshotHash = ByteString.Empty;
+                delay = TimeSpan.Zero;
             }
             catch (Exception) when (_disposeCts.IsCancellationRequested)
             {
-                Logger.LogDebug("Endpoint discovery is cancelled");
+                return;
             }
             catch (Exception e)
             {
                 _snapshotHash = ByteString.Empty;
                 Logger.LogWarning(e, "Error during endpoint discovery");
+                delay = DiscoveryInterval;
             }
         }
     }
@@ -172,15 +186,8 @@ internal sealed class Driver : BaseDriver
     /// <summary>
     /// Disposes the driver and stops periodic endpoint discovery.
     /// </summary>
-    protected override async ValueTask DisposeAsyncCore()
-    {
+    protected override async ValueTask DisposeAsyncCore() =>
         await _disposeCts.CancelAsync().ConfigureAwait(false);
-
-        if (_discoveryLoop != null)
-        {
-            await _discoveryLoop.ConfigureAwait(false);
-        }
-    }
 
     private async Task DiscoverEndpoints(ByteString snapshotHash)
     {
@@ -212,15 +219,6 @@ internal sealed class Driver : BaseDriver
             var response = await call.ResponseAsync.ConfigureAwait(false);
 
             var operation = response.Operation;
-            // TriggerRediscovery on the server aborts long polls: ListEndpoints is repeated at once without the hash
-            if (operation.Status == StatusIds.Types.StatusCode.Aborted && !snapshotHash.IsEmpty)
-            {
-                Logger.LogInformation("Endpoint discovery long polling is aborted by the server");
-                _snapshotHash = ByteString.Empty;
-                _wakeUp.TrySetResult();
-                return;
-            }
-
             if (operation.Status.IsNotSuccess())
             {
                 throw YdbException.FromServer(operation.Status, operation.Issues);
@@ -285,16 +283,6 @@ internal sealed class Driver : BaseDriver
             _snapshotHash = resultProto.SnapshotHash.Equals(snapshotHash)
                 ? ByteString.Empty
                 : resultProto.SnapshotHash;
-        }
-        catch (RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded && !snapshotHash.IsEmpty)
-        {
-            Logger.LogDebug("Endpoint discovery long polling finished without changes");
-
-            // A pessimization during the poll reset the hash: the poll already waited, the full discovery runs now
-            if (_snapshotHash.IsEmpty)
-            {
-                _wakeUp.TrySetResult();
-            }
         }
         catch (RpcException e)
         {
