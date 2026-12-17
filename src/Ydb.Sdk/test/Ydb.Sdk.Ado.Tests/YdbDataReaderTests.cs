@@ -3,6 +3,7 @@ using Xunit;
 using Ydb.Issue;
 using Ydb.Query;
 using Ydb.Sdk.Ado.Tests.Utils;
+using Ydb.Sdk.Ado.YdbType;
 using Ydb.TableStats;
 
 namespace Ydb.Sdk.Ado.Tests;
@@ -522,6 +523,29 @@ SELECT Key, Value FROM AS_TABLE($new_data);
         Assert.Equal(2, reader.GetOrdinal("VALUE"));
         Assert.Equal(2, reader.GetOrdinal("Value"));
         Assert.Throws<IndexOutOfRangeException>(() => reader.GetOrdinal("missing"));
+    }
+
+    [Fact]
+    public async Task GetColumnSchema_WhenSelectColumns_ReturnYdbColumns()
+    {
+        await using var ydbConnection = await CreateOpenConnectionAsync();
+        await using var reader = await new YdbCommand(
+            "SELECT 1 AS a, Nothing(Int32?) AS b, Decimal('1.5', 22, 9) AS c;", ydbConnection).ExecuteReaderAsync();
+
+        var columns = reader.GetColumnSchema();
+        Assert.Equal(YdbDbType.Int32, columns[0].YdbDbType);
+        Assert.False(columns[0].AllowDBNull);
+        Assert.Equal(YdbDbType.Int32, columns[1].YdbDbType);
+        Assert.True(columns[1].AllowDBNull);
+        Assert.Equal(YdbDbType.Decimal, columns[2].YdbDbType);
+        Assert.Equal(22, columns[2].NumericPrecision);
+        Assert.Equal(9, columns[2].NumericScale);
+
+        var row = reader.GetSchemaTable()!.Rows[2];
+        Assert.Equal("c", row["ColumnName"]);
+        Assert.Equal(typeof(decimal), row["DataType"]);
+        Assert.Equal(22, row["NumericPrecision"]);
+        Assert.Equal((int)YdbDbType.Decimal, row["ProviderType"]);
     }
 
     private static async Task<YdbDataReader> CreateYdbDataReader(

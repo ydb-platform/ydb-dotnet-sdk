@@ -1,3 +1,4 @@
+- Feat ADO.NET: `YdbDataReader` supports `GetColumnSchema()` and `GetSchemaTable()`.
 - Feat Discovery: endpoint discovery uses long polling when the server supports it, so topology changes are applied without
   waiting for the next periodic discovery.
 - Dev: updated Ydb.Protos to 1.4.2.
