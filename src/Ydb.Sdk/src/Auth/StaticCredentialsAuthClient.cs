@@ -1,4 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
+using Grpc.Net.Client;
 using Ydb.Auth;
 using Ydb.Auth.V1;
 using Ydb.Sdk.Ado;
@@ -13,13 +14,14 @@ internal class StaticCredentialsAuthClient : IAuthClient
     private static readonly YdbRetryPolicyExecutor RetryPolicyExecutor =
         new(YdbRetryPolicy.IdempotenceDefault, "ydb.Login");
 
-    private readonly DriverConfig _config;
-    private readonly GrpcChannelFactory _grpcChannelFactory;
+    private readonly YdbConnectionStringBuilder _settings;
+    private readonly IChannelFactory<GrpcChannel> _channelFactory;
 
-    internal StaticCredentialsAuthClient(DriverConfig config, GrpcChannelFactory grpcChannelFactory)
+    internal StaticCredentialsAuthClient(YdbConnectionStringBuilder settings,
+        IChannelFactory<GrpcChannel> channelFactory)
     {
-        _config = config;
-        _grpcChannelFactory = grpcChannelFactory;
+        _settings = settings;
+        _channelFactory = channelFactory;
     }
 
     public Task<TokenResponse> FetchToken() => RetryPolicyExecutor.ExecuteAsync(async _ =>
@@ -31,17 +33,17 @@ internal class StaticCredentialsAuthClient : IAuthClient
 
     private async Task<string> Login()
     {
-        var request = new LoginRequest { User = _config.User };
+        var request = new LoginRequest { User = _settings.User };
 
-        if (_config.Password is not null)
+        if (_settings.Password is not null)
         {
-            request.Password = _config.Password;
+            request.Password = _settings.Password;
         }
 
-        using var channel = _grpcChannelFactory.CreateChannel(_config.Endpoint);
+        using var channel = _channelFactory.CreateChannel(_settings.EndpointInfo.Endpoint);
 
         var response = await new AuthService.AuthServiceClient(channel)
-            .LoginAsync(request, _config.GetCallMetadata).ResponseAsync.ConfigureAwait(false);
+            .LoginAsync(request, _settings.CallMetadata).ResponseAsync.ConfigureAwait(false);
 
         var operation = response.Operation;
 

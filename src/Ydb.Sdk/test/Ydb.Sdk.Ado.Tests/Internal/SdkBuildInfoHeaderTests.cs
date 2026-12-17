@@ -22,18 +22,18 @@ public class SdkBuildInfoHeaderTests
     {
         var options = await new TestDriver(clientInfo: null).InvokeGetCallOptions(new GrpcRequestSettings());
 
-        Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value}",
+        Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};ado-net/{YdbSdkVersion.Value}",
             options.Headers!.Get(YdbMetadata.RpcSdkInfoHeader)?.Value);
     }
 
     [Fact]
     public async Task GetCallOptions_AddsClientInfoChain_OnEveryCall()
     {
-        var clientInfo = $"ado-net/{YdbSdkVersion.Value};ef-core/{YdbSdkVersion.Value}";
+        var clientInfo = $"ef-core/{YdbSdkVersion.Value}";
 
         var options = await new TestDriver(clientInfo).InvokeGetCallOptions(new GrpcRequestSettings());
 
-        Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};{clientInfo}",
+        Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};ado-net/{YdbSdkVersion.Value};{clientInfo}",
             options.Headers!.Get(YdbMetadata.RpcSdkInfoHeader)?.Value);
     }
 
@@ -42,7 +42,7 @@ public class SdkBuildInfoHeaderTests
     {
         using var tracerProvider = OpenTelemetrySdk.CreateTracerProviderBuilder().AddYdb().Build();
 
-        var options = await new TestDriver($"ado-net/{YdbSdkVersion.Value}")
+        var options = await new TestDriver(clientInfo: null)
             .InvokeGetCallOptions(new GrpcRequestSettings());
 
         Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};ado-net/{YdbSdkVersion.Value}",
@@ -55,7 +55,7 @@ public class SdkBuildInfoHeaderTests
         // Mirrors Driver.DiscoverEndpoints: GetCallOptions (base header) then AppendObservabilityChain.
         using var tracerProvider = OpenTelemetrySdk.CreateTracerProviderBuilder().AddYdb().Build();
 
-        var options = await new TestDriver($"ado-net/{YdbSdkVersion.Value}")
+        var options = await new TestDriver(clientInfo: null)
             .InvokeGetCallOptions(new GrpcRequestSettings());
         options.Headers!.AppendObservabilityChain();
 
@@ -77,7 +77,7 @@ public class SdkBuildInfoHeaderTests
         var headers = CreateHeadersWithSdkBuildInfo(clientInfo: null);
         headers.AppendObservabilityChain();
 
-        Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};ydb-sdk-tracing/0.1.0",
+        Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};ado-net/{YdbSdkVersion.Value};ydb-sdk-tracing/0.1.0",
             headers.Get(YdbMetadata.RpcSdkInfoHeader)?.Value);
     }
 
@@ -94,7 +94,7 @@ public class SdkBuildInfoHeaderTests
         var headers = CreateHeadersWithSdkBuildInfo(clientInfo: null);
         headers.AppendObservabilityChain();
 
-        Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};ydb-sdk-metrics/0.3.0",
+        Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};ado-net/{YdbSdkVersion.Value};ydb-sdk-metrics/0.3.0",
             headers.Get(YdbMetadata.RpcSdkInfoHeader)?.Value);
     }
 
@@ -112,7 +112,7 @@ public class SdkBuildInfoHeaderTests
             .Build();
 
         var clientChain = $"ado-net/{YdbSdkVersion.Value}";
-        var headers = CreateHeadersWithSdkBuildInfo(clientChain);
+        var headers = CreateHeadersWithSdkBuildInfo(clientInfo: null);
         headers.AppendObservabilityChain();
 
         Assert.Equal(
@@ -124,7 +124,7 @@ public class SdkBuildInfoHeaderTests
     public void AppendObservabilityChain_IsNoOp_WhenObservabilityIsDisabled()
     {
         var clientInfo = $"ado-net/{YdbSdkVersion.Value}";
-        var headers = CreateHeadersWithSdkBuildInfo(clientInfo);
+        var headers = CreateHeadersWithSdkBuildInfo(clientInfo: null);
         headers.AppendObservabilityChain();
 
         Assert.Equal($"ydb-dotnet-sdk/{YdbSdkVersion.Value};{clientInfo}",
@@ -132,11 +132,11 @@ public class SdkBuildInfoHeaderTests
     }
 
     private static Metadata CreateHeadersWithSdkBuildInfo(string? clientInfo) =>
-        new DriverConfig(false, "localhost", 2136, "/local", clientInfo: clientInfo).GetCallMetadata;
+        new YdbConnectionStringBuilder { ClientInfo = clientInfo }.CallMetadata;
 
     private sealed class TestDriver(string? clientInfo) : BaseDriver(
-        new DriverConfig(false, "localhost", 2136, "/local", clientInfo: clientInfo),
-        NullLoggerFactory.Instance,
+        new YdbConnectionStringBuilder { ClientInfo = clientInfo },
+        new GrpcChannelFactory(new YdbConnectionStringBuilder()),
         NullLoggerFactory.Instance.CreateLogger<TestDriver>())
     {
         public async ValueTask<CallOptions> InvokeGetCallOptions(GrpcRequestSettings settings)

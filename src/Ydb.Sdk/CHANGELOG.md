@@ -1,8 +1,7 @@
-## Unreleased
-
-### Added
-
-- `YdbDataReader` now implements `IDbColumnSchemaGenerator`, enabling `DbDataReaderExtensions.GetColumnSchema()` without `GetSchemaTable()`. Populates `ColumnName`, `DataType`, and `DataTypeName`. (#468, #469, #470)
+- Feat ADO.NET: `YdbDataReader` supports `GetColumnSchema()` and `GetSchemaTable()`.
+- Feat Discovery: endpoint discovery uses long polling when the server supports it, so topology changes are applied without
+  waiting for the next periodic discovery.
+- Dev: updated Ydb.Protos to 1.4.2.
 
 ## v0.38.1
 
