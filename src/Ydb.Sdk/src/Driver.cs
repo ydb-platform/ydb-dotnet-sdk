@@ -154,25 +154,24 @@ internal sealed class Driver : BaseDriver
             return;
         }
 
+        var degraded = _endpointPool.PessimizeEndpoint(endpointInfo);
+        // After the pessimization: a hash published by a concurrent discovery is reset too
         _snapshotHash = ByteString.Empty;
-        if (!_endpointPool.PessimizeEndpoint(endpointInfo))
+        if (degraded)
         {
-            return;
+            InterruptDiscovery();
         }
-
-        InterruptDiscovery();
     }
 
     /// <inheritdoc />
     public override void PessimizeNode(long nodeId)
     {
+        var degraded = _endpointPool.PessimizeByNodeId(nodeId);
         _snapshotHash = ByteString.Empty;
-        if (!_endpointPool.PessimizeByNodeId(nodeId))
+        if (degraded)
         {
-            return;
+            InterruptDiscovery();
         }
-
-        InterruptDiscovery();
     }
 
     private void InterruptDiscovery()
