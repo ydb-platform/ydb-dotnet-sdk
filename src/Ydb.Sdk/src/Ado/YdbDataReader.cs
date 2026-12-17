@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Text.Json;
@@ -925,25 +926,93 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
     private Type GetColumnType(int ordinal) => ReaderMetadata.GetColumn(ordinal).Type;
 
     /// <summary>
-    /// Returns the column schema for the current result set.
-    /// Implements <see cref="IDbColumnSchemaGenerator"/> so that
-    /// <see cref="DbDataReaderExtensions.GetColumnSchema(DbDataReader)"/>
-    /// works without falling back to the unsupported <see cref="DbDataReader.GetSchemaTable"/>.
+    /// Returns schema information for the columns in the current result set.
     /// </summary>
-    public ReadOnlyCollection<DbColumn> GetColumnSchema()
+    public ReadOnlyCollection<YdbDbColumn> GetColumnSchema()
     {
-        var columns = new DbColumn[FieldCount];
-        for (var i = 0; i < FieldCount; i++)
+        var columns = new YdbDbColumn[FieldCount];
+        for (var i = 0; i < columns.Length; i++)
         {
-            columns[i] = new YdbDbColumn(
-                ordinal: i,
-                name: GetName(i),
-                fieldType: GetFieldType(i),
-                dataTypeName: GetDataTypeName(i)
-            );
+            columns[i] = new YdbDbColumn(i, GetName(i), GetFieldType(i), GetDataTypeName(i), GetColumnType(i));
         }
 
-        return new ReadOnlyCollection<DbColumn>(columns);
+        return new ReadOnlyCollection<YdbDbColumn>(columns);
+    }
+
+    ReadOnlyCollection<DbColumn> IDbColumnSchemaGenerator.GetColumnSchema() =>
+        new(GetColumnSchema().ToArray<DbColumn>());
+
+    /// <summary>
+    /// Returns a <see cref="DataTable"/> that describes the column metadata of the current result set.
+    /// </summary>
+    public override DataTable? GetSchemaTable()
+    {
+        if (FieldCount == 0)
+        {
+            return null;
+        }
+
+        var table = new DataTable("SchemaTable");
+
+        table.Columns.Add("ColumnName", typeof(string));
+        table.Columns.Add("ColumnOrdinal", typeof(int));
+        table.Columns.Add("ColumnSize", typeof(int));
+        table.Columns.Add("NumericPrecision", typeof(int));
+        table.Columns.Add("NumericScale", typeof(int));
+        table.Columns.Add("IsUnique", typeof(bool));
+        table.Columns.Add("IsKey", typeof(bool));
+        table.Columns.Add("BaseServerName", typeof(string));
+        table.Columns.Add("BaseCatalogName", typeof(string));
+        table.Columns.Add("BaseColumnName", typeof(string));
+        table.Columns.Add("BaseSchemaName", typeof(string));
+        table.Columns.Add("BaseTableName", typeof(string));
+        table.Columns.Add("DataType", typeof(System.Type));
+        table.Columns.Add("AllowDBNull", typeof(bool));
+        table.Columns.Add("ProviderType", typeof(int));
+        table.Columns.Add("IsAliased", typeof(bool));
+        table.Columns.Add("IsExpression", typeof(bool));
+        table.Columns.Add("IsIdentity", typeof(bool));
+        table.Columns.Add("IsAutoIncrement", typeof(bool));
+        table.Columns.Add("IsRowVersion", typeof(bool));
+        table.Columns.Add("IsHidden", typeof(bool));
+        table.Columns.Add("IsLong", typeof(bool));
+        table.Columns.Add("IsReadOnly", typeof(bool));
+        table.Columns.Add("ProviderSpecificDataType", typeof(System.Type));
+        table.Columns.Add("DataTypeName", typeof(string));
+
+        foreach (var column in GetColumnSchema())
+        {
+            var row = table.NewRow();
+
+            row["ColumnName"] = column.ColumnName;
+            row["ColumnOrdinal"] = column.ColumnOrdinal ?? -1;
+            row["ColumnSize"] = column.ColumnSize ?? -1;
+            row["NumericPrecision"] = column.NumericPrecision ?? 0;
+            row["NumericScale"] = column.NumericScale ?? 0;
+            row["IsUnique"] = column.IsUnique == true;
+            row["IsKey"] = column.IsKey == true;
+            row["BaseServerName"] = "";
+            row["BaseCatalogName"] = column.BaseCatalogName;
+            row["BaseColumnName"] = column.BaseColumnName;
+            row["BaseSchemaName"] = column.BaseSchemaName;
+            row["BaseTableName"] = column.BaseTableName;
+            row["DataType"] = column.DataType;
+            row["AllowDBNull"] = (object?)column.AllowDBNull ?? DBNull.Value;
+            row["ProviderType"] = (object?)column.YdbDbType ?? DBNull.Value;
+            row["IsAliased"] = column.IsAliased == true;
+            row["IsExpression"] = column.IsExpression == true;
+            row["IsIdentity"] = column.IsIdentity == true;
+            row["IsAutoIncrement"] = column.IsAutoIncrement == true;
+            row["IsRowVersion"] = false;
+            row["IsHidden"] = column.IsHidden == true;
+            row["IsLong"] = column.IsLong == true;
+            row["IsReadOnly"] = column.IsReadOnly == true;
+            row["DataTypeName"] = column.DataTypeName;
+
+            table.Rows.Add(row);
+        }
+
+        return table;
     }
 
     private Ydb.Value GetPrimitiveValue(Type.Types.PrimitiveTypeId primitiveTypeId, int ordinal)
