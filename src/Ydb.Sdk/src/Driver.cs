@@ -274,15 +274,16 @@ internal sealed class Driver : BaseDriver
                 YdbSdkVersion.Value
             );
 
+            // The same hash means that the server didn't wait for changes, the periodic discovery is used.
+            // The hash is published before Reset(): a pessimization after Reset() must reset the new hash
+            _snapshotHash = resultProto.SnapshotHash.Equals(snapshotHash)
+                ? ByteString.Empty
+                : resultProto.SnapshotHash;
+
             await ChannelPool.RemoveChannels(_endpointPool.Reset(
                 discoveredEndpoints,
                 preferredLocation
             )).ConfigureAwait(false);
-
-            // The same hash means that the server didn't wait for changes, the periodic discovery is used
-            _snapshotHash = resultProto.SnapshotHash.Equals(snapshotHash)
-                ? ByteString.Empty
-                : resultProto.SnapshotHash;
         }
         catch (RpcException e)
         {
