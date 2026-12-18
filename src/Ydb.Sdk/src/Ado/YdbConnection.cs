@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.Logging;
 using Ydb.Sdk.Ado.BulkUpsert;
 using Ydb.Sdk.Ado.RetryPolicy;
 using Ydb.Sdk.Ado.Session;
@@ -164,15 +165,55 @@ public sealed class YdbConnection : DbConnection
     {
         ThrowIfConnectionOpen();
 
-        Session = await (
-            _sessionSource ??= await PoolManager
-                .Get(ConnectionStringBuilder, cancellationToken)
-                .ConfigureAwait(false)
-        ).OpenSession(cancellationToken).ConfigureAwait(false);
+        var transaction = ConnectionStringBuilder.Enlist ? System.Transactions.Transaction.Current : null;
+
+        _sessionSource ??= await PoolManager.Get(ConnectionStringBuilder, cancellationToken).ConfigureAwait(false);
+
+        if (transaction == null || !VolatileResourceManager.TryRentPending(_sessionSource, transaction, this))
+        {
+            Session = await _sessionSource.OpenSession(cancellationToken).ConfigureAwait(false);
+        }
 
         OnStateChange(ClosedToOpenEventArgs);
 
         ConnectionState = ConnectionState.Open;
+
+        if (transaction != null && EnlistedResourceManager == null)
+        {
+            try
+            {
+                EnlistTransaction(transaction);
+            }
+            catch
+            {
+                await CloseAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Enlists in the specified transaction as a volatile resource manager.
+    /// </summary>
+    /// <remarks>
+    /// YDB has no distributed transactions: when another resource is enlisted in the same transaction,
+    /// the transaction is rolled back.
+    /// </remarks>
+    public override void EnlistTransaction(System.Transactions.Transaction? transaction)
+    {
+        if (EnlistedResourceManager != null)
+        {
+            if (EnlistedResourceManager.Transaction.Equals(transaction))
+                return;
+
+            throw new InvalidOperationException("Already enlisted in a transaction.");
+        }
+
+        if (transaction == null)
+            return;
+
+        EnlistedResourceManager = new VolatileResourceManager(this, _sessionSource!, transaction,
+            ConnectionStringBuilder.LoggerFactory.CreateLogger<VolatileResourceManager>());
     }
 
     internal async ValueTask OpenAsync(
@@ -208,7 +249,7 @@ public sealed class YdbConnection : DbConnection
                         await LastReader.CloseAsync().ConfigureAwait(false);
                     }
 
-                    if (CurrentTransaction is { Completed: false })
+                    if (EnlistedResourceManager == null && CurrentTransaction is { Completed: false })
                     {
                         await CurrentTransaction.RollbackAsync().ConfigureAwait(false);
                     }
@@ -219,7 +260,14 @@ public sealed class YdbConnection : DbConnection
                 }
                 finally
                 {
-                    _session.Dispose();
+                    if (EnlistedResourceManager != null)
+                    {
+                        EnlistedResourceManager.Detach();
+                    }
+                    else
+                    {
+                        _session.Dispose();
+                    }
                 }
 
                 break;
@@ -255,6 +303,17 @@ public sealed class YdbConnection : DbConnection
     internal string LastCommand { get; set; } = string.Empty;
     internal bool IsBusy => LastReader is { IsOpen: true };
     internal YdbTransaction? CurrentTransaction { get; private set; }
+    internal VolatileResourceManager? EnlistedResourceManager { get; set; }
+
+    internal void MoveSessionTo(YdbConnection connection)
+    {
+        connection._sessionSource = _sessionSource;
+        connection.Session = _session;
+        connection.CurrentTransaction = CurrentTransaction;
+        connection.ConnectionState = ConnectionState.Open;
+        CurrentTransaction?.BindConnection(connection);
+        CurrentTransaction = null;
+    }
 
     public override string DataSource => string.Empty; // TODO
 

@@ -62,6 +62,8 @@ public sealed class YdbTransaction : DbTransaction
     /// </summary>
     internal void EnableAutoCommit() => AutoCommit = true;
 
+    internal void BindConnection(YdbConnection ydbConnection) => _ydbConnection = ydbConnection;
+
     /// <summary>
     /// Gets a value indicating whether the transaction has been completed.
     /// </summary>

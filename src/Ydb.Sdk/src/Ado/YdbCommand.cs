@@ -255,6 +255,12 @@ public sealed class YdbCommand : DbCommand
             throw new InvalidOperationException("Transaction mismatched! (Maybe using another connection)");
         }
 
+        if (YdbConnection.EnlistedResourceManager != null && transaction is { Completed: true })
+        {
+            throw new InvalidOperationException(
+                "The transaction enlisted in the TransactionScope has completed; it is no longer usable");
+        }
+
         var ydbDataReader = await YdbDataReader.CreateYdbDataReader(await YdbConnection.Session.ExecuteQuery
                 (preparedSql.ToString(), ydbParameters, execSettings, transaction?.TransactionControl, StatsMode)
             .ConfigureAwait(false), YdbConnection, dbActivity, startTimestamp, cancellationToken).ConfigureAwait(false);

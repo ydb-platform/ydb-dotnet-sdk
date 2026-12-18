@@ -70,6 +70,7 @@ public sealed class YdbConnectionStringBuilder : DbConnectionStringBuilder, IDri
         _disableServerBalancer = false;
         _enableImplicitSession = false;
         _enablePreferNearestDcBalancing = false;
+        _enlist = true;
     }
 
     /// <summary>
@@ -539,6 +540,28 @@ public sealed class YdbConnectionStringBuilder : DbConnectionStringBuilder, IDri
     private bool _enableImplicitSession;
 
     /// <summary>
+    /// Gets or sets a value indicating whether the connection enlists in the ambient
+    /// <see cref="System.Transactions.TransactionScope"/> on open.
+    /// </summary>
+    /// <remarks>
+    /// YDB has no distributed transactions, so only one connection may be enlisted in a transaction scope
+    /// at a time. A connection closed inside the scope keeps its transaction until the scope completes,
+    /// and the next connection opened in the same scope continues that transaction.
+    /// <para>Default value: true.</para>
+    /// </remarks>
+    public bool Enlist
+    {
+        get => _enlist;
+        set
+        {
+            _enlist = value;
+            SaveValue(nameof(Enlist), value);
+        }
+    }
+
+    private bool _enlist;
+
+    /// <summary>
     /// Gets or sets a value indicating whether nearest-datacenter balancing should be enabled.
     /// </summary>
     /// <remarks>
@@ -968,6 +991,8 @@ public sealed class YdbConnectionStringBuilder : DbConnectionStringBuilder, IDri
             AddOption(new YdbConnectionOption<bool>(BoolExtractor,
                     (builder, enableImplicitSession) => builder.EnableImplicitSession = enableImplicitSession),
                 "EnableImplicitSession", "Enable Implicit Session");
+            AddOption(new YdbConnectionOption<bool>(BoolExtractor, (builder, enlist) => builder.Enlist = enlist),
+                "Enlist");
             AddOption(new YdbConnectionOption<string>(StringExtractor, (builder, serviceAccountKeyFilePath) =>
                     builder.ServiceAccountKeyFilePath = serviceAccountKeyFilePath),
                 "ServiceAccountKeyFilePath", "Service Account Key File Path");
