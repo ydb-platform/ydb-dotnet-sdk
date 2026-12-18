@@ -547,6 +547,8 @@ public sealed class YdbConnectionStringBuilder : DbConnectionStringBuilder, IDri
     /// YDB has no distributed transactions, so only one connection may be enlisted in a transaction scope
     /// at a time. A connection closed inside the scope keeps its transaction until the scope completes,
     /// and the next connection opened in the same scope continues that transaction.
+    /// Scheme operations (DDL) cannot be executed inside a YDB transaction: run them in a scope created with
+    /// <see cref="System.Transactions.TransactionScopeOption.Suppress"/> or on a connection with Enlist disabled.
     /// <para>Default value: true.</para>
     /// </remarks>
     public bool Enlist
