@@ -1,11 +1,13 @@
 using System.Data;
-using System.Transactions;
 using Moq;
 using Xunit;
 using Ydb.Query;
 using Ydb.Query.V1;
 using Ydb.Sdk.Ado.Session;
 using Ydb.Sdk.Ado.Tests.Utils;
+using TransactionAbortedException = System.Transactions.TransactionAbortedException;
+using TransactionScope = System.Transactions.TransactionScope;
+using TransactionScopeAsyncFlowOption = System.Transactions.TransactionScopeAsyncFlowOption;
 
 namespace Ydb.Sdk.Ado.Tests;
 
