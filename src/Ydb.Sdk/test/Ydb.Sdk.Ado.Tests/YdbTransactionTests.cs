@@ -5,6 +5,9 @@ using Ydb.Query;
 using Ydb.Query.V1;
 using Ydb.Sdk.Ado.Session;
 using Ydb.Sdk.Ado.Tests.Utils;
+using TransactionAbortedException = System.Transactions.TransactionAbortedException;
+using TransactionScope = System.Transactions.TransactionScope;
+using TransactionScopeAsyncFlowOption = System.Transactions.TransactionScopeAsyncFlowOption;
 
 namespace Ydb.Sdk.Ado.Tests;
 
@@ -730,6 +733,84 @@ public class YdbTransactionTests : TestBase
         Assert.Equal((ulong)17, commit.TxId);
         Assert.False(await reader.NextResultAsync());
         Assert.Same(commit, transaction.CommitTimestamp);
+    }
+
+    [Fact]
+    public async Task TransactionScope_WhenCompleted_CommitsConnectionsOpenedOneAfterAnother()
+    {
+        using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await using (var connection = await CreateOpenConnectionAsync())
+            {
+                await new YdbCommand($"UPSERT INTO {Tables.Seasons} (series_id, season_id) VALUES (100, 1)",
+                    connection).ExecuteNonQueryAsync();
+            }
+
+            await using (var connection = await CreateOpenConnectionAsync())
+            {
+                await new YdbCommand($"UPSERT INTO {Tables.Seasons} (series_id, season_id) VALUES (100, 2)",
+                    connection).ExecuteNonQueryAsync();
+            }
+
+            scope.Complete();
+        }
+
+        Assert.Equal(2UL, await CountSeasons(100));
+    }
+
+    [Fact]
+    public async Task TransactionScope_WhenNotCompleted_RollsBack()
+    {
+        using (new TransactionScope())
+        {
+            using var connection = CreateOpenConnection();
+            new YdbCommand($"UPSERT INTO {Tables.Seasons} (series_id, season_id) VALUES (100, 1)", connection)
+                .ExecuteNonQuery();
+        }
+
+        Assert.Equal(0UL, await CountSeasons(100));
+    }
+
+    [Fact]
+    public async Task TransactionScope_WhenEnlistIsFalse_DoesNotEnlist()
+    {
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await using var connection =
+                new YdbConnection(new YdbConnectionStringBuilder(ConnectionString) { Enlist = false });
+            await connection.OpenAsync();
+            await new YdbCommand($"UPSERT INTO {Tables.Seasons} (series_id, season_id) VALUES (100, 1)", connection)
+                .ExecuteNonQueryAsync();
+        }
+
+        Assert.Equal(1UL, await CountSeasons(100));
+    }
+
+    [Fact]
+    public async Task TransactionScope_WhenTwoConnectionsAreOpenAtOnce_ThrowsTransactionAbortedException()
+    {
+        var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+        await using (var first = await CreateOpenConnectionAsync())
+        await using (var second = await CreateOpenConnectionAsync())
+        {
+            await new YdbCommand($"UPSERT INTO {Tables.Seasons} (series_id, season_id) VALUES (100, 1)", first)
+                .ExecuteNonQueryAsync();
+            await new YdbCommand($"UPSERT INTO {Tables.Seasons} (series_id, season_id) VALUES (100, 2)", second)
+                .ExecuteNonQueryAsync();
+        }
+
+        scope.Complete();
+
+        var exception = Assert.Throws<TransactionAbortedException>(scope.Dispose);
+        Assert.IsType<NotSupportedException>(exception.InnerException);
+        Assert.Equal(0UL, await CountSeasons(100));
+    }
+
+    private static async Task<object?> CountSeasons(ulong seriesId)
+    {
+        await using var connection = await CreateOpenConnectionAsync();
+        return await new YdbCommand(
+            $"SELECT COUNT(*) FROM {Tables.Seasons} WHERE series_id = {seriesId}", connection).ExecuteScalarAsync();
     }
 
     protected override async Task OnInitializeAsync()

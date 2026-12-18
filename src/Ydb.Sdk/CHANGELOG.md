@@ -1,3 +1,6 @@
+- Feat ADO.NET: support `System.Transactions.TransactionScope`. Connections opened inside a scope are enlisted in
+  it; this is controlled by the new `Enlist` connection string option (enabled by default).
+
 ## v0.38.2
 
 - Feat ADO.NET: `YdbDataReader` supports `GetColumnSchema()` and `GetSchemaTable()`.
