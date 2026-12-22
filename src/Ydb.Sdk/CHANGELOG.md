@@ -1,3 +1,6 @@
+- Fix Topic Writer: a transport error while reading write acknowledgements is reported in
+  `ydb.topic.writer.session.errors` with its status code instead of `Unspecified` / `session_closed`.
+
 ## v0.38.2
 
 - Feat ADO.NET: `YdbDataReader` supports `GetColumnSchema()` and `GetSchemaTable()`.
