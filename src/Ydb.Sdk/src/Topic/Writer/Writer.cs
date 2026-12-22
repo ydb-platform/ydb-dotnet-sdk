@@ -586,7 +586,7 @@ internal class WriterSession : TopicSession<MessageFromClient, MessageFromServer
             Logger.LogError(e, "WriterSession[{SessionId}] have error on Write, last SeqNo={SeqNo}",
                 SessionId, Volatile.Read(ref _seqNum));
 
-            ReconnectSession();
+            ReconnectSession(e is YdbException ydbException ? ydbException.Code : StatusCode.Unspecified);
         }
     }
 

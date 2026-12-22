@@ -697,6 +697,66 @@ public partial class TopicMetricsTests
     }
 
     [Fact]
+    public async Task SessionErrors_RecordsTransportErrorWhileWriting()
+    {
+        const string topic = "/writer-session-write-transport";
+        var exportedItems = new List<Metric>();
+        using var meterProvider = CreateMeterProvider(exportedItems);
+        var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstStream = new Mock<WriterStream>();
+        firstStream.SetupSequence(instance => instance.Write(It.IsAny<FromClient>()))
+            .Returns(Task.CompletedTask)
+            .ThrowsAsync(new YdbException(StatusCode.ClientTransportUnavailable, "transport failure"));
+        firstStream.SetupSequence(instance => instance.MoveNextAsync())
+            .ReturnsAsync(true)
+            .Returns(closed.Task);
+        firstStream.Setup(instance => instance.Current).Returns(new StreamWriteMessage.Types.FromServer
+        {
+            InitResponse = new StreamWriteMessage.Types.InitResponse { SessionId = "session" },
+            Status = StatusIds.Types.StatusCode.Success
+        });
+        var secondStream = new Mock<WriterStream>();
+        secondStream.Setup(instance => instance.Write(It.IsAny<FromClient>())).Returns(Task.CompletedTask);
+        secondStream.SetupSequence(instance => instance.MoveNextAsync())
+            .ReturnsAsync(true)
+            .Returns(closed.Task);
+        secondStream.Setup(instance => instance.Current).Returns(new StreamWriteMessage.Types.FromServer
+        {
+            InitResponse = new StreamWriteMessage.Types.InitResponse { SessionId = "session", LastSeqNo = 1 },
+            Status = StatusIds.Types.StatusCode.Success
+        });
+        secondStream.Setup(instance => instance.RequestStreamComplete()).Returns(() =>
+        {
+            closed.TrySetResult(false);
+            return Task.CompletedTask;
+        });
+        var driver = CreateDriver(firstStream);
+        driver.SetupSequence(instance => instance.BidirectionalStreamCall(
+                It.IsAny<Method<FromClient, StreamWriteMessage.Types.FromServer>>(),
+                It.IsAny<GrpcRequestSettings>()))
+            .ReturnsAsync(firstStream.Object)
+            .ReturnsAsync(secondStream.Object);
+        var writer = new WriterBuilder<long>(new IDriverFactoryMock(driver, "writer-write-transport"), topic)
+        {
+            WriterName = "writer"
+        }.Build();
+
+        await using (writer)
+        {
+            await writer.WriteAsync(100L).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.True(meterProvider.ForceFlush());
+
+        var point = GetSinglePoint(GetMetric(exportedItems, "ydb.topic.writer.session.errors"), topic);
+        var tags = GetTags(point);
+        Assert.Equal("retry", tags["retry_decision"]);
+        Assert.Equal("ClientTransportUnavailable", tags["status_code"]);
+        Assert.Equal("transport_error", tags["error.type"]);
+        Assert.Equal(1, point.GetSumLong());
+    }
+
+    [Fact]
     public async Task SessionErrors_DoesNotRecordSerializationFailureOrNormalClose()
     {
         var exportedItems = new List<Metric>();
