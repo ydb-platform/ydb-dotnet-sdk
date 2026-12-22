@@ -36,7 +36,7 @@ Console.WriteLine("All topic scenarios completed");
 
 async Task Initialize(string topicName)
 {
-    // [BEGIN topic_init]
+    // [START topic_init]
     await using var topicClient = new TopicClient(connectionString);
 
     await using var writer = new WriterBuilder<string>(connectionString, topicName)
@@ -55,7 +55,7 @@ async Task Initialize(string topicName)
 async Task Create(string topicName)
 {
     var topicClient = cleanupClient;
-    // [BEGIN topic_create]
+    // [START topic_create]
     await topicClient.CreateTopic(new CreateTopicSettings
     {
         Path = topicName,
@@ -73,36 +73,36 @@ async Task Create(string topicName)
 async Task Drop(string topicName)
 {
     var topicClient = cleanupClient;
-    // [BEGIN topic_drop]
+    // [START topic_drop]
     await topicClient.DropTopic(topicName);
     // [END topic_drop]
 }
 
 async Task Write(string topicName)
 {
-    // [BEGIN topic_start_writer]
+    // [START topic_start_writer]
     await using var writer = new WriterBuilder<string>(connectionString, topicName)
     {
         ProducerId = "ProducerId_Example"
     }.Build();
     // [END topic_start_writer]
-    // [BEGIN topic_write]
+    // [START topic_write]
     var asyncWriteTask = writer.WriteAsync("Hello, Example YDB Topics!"); // Task<WriteResult>
     // [END topic_write]
     var result = await asyncWriteTask;
     if (result.Status != PersistenceStatus.Written)
         throw new InvalidOperationException("The first message was not written");
-    // [BEGIN topic_write_ack]
+    // [START topic_write_ack]
     await writer.WriteAsync("Hello, Example YDB Topics!");
     // [END topic_write_ack]
-    // [BEGIN topic_write_deadline]
+    // [START topic_write_deadline]
     var writeCts = new CancellationTokenSource();
     writeCts.CancelAfter(TimeSpan.FromSeconds(3));
 
     await writer.WriteAsync("Hello, Example YDB Topics!", writeCts.Token);
     // [END topic_write_deadline]
     writeCts.Dispose();
-    // [BEGIN topic_write_metadata]
+    // [START topic_write_metadata]
     await writer.WriteAsync(
         new Ydb.Sdk.Topic.Writer.Message<string>("Hello, Example YDB Topics!")
             { Metadata = { new Metadata("meta-key", "meta-value"u8.ToArray()) } }
@@ -122,7 +122,7 @@ async Task Seed(string topicName)
 
 async Task Selectors(string topicName)
 {
-    // [BEGIN topic_reader_selectors]
+    // [START topic_reader_selectors]
     await using var reader = new ReaderBuilder<string>(connectionString)
     {
         ConsumerName = "Consumer_Example",
@@ -141,7 +141,7 @@ async Task Selectors(string topicName)
 
 async Task ReadOne(string topicName, bool commit)
 {
-    // [BEGIN topic_start_reader]
+    // [START topic_start_reader]
     await using var reader = new ReaderBuilder<string>(connectionString)
     {
         ConsumerName = "Consumer_Example",
@@ -152,7 +152,7 @@ async Task ReadOne(string topicName, bool commit)
     var logger = new ExampleLogger(readerCts, 4);
     if (!commit)
     {
-        // [BEGIN topic_read_one]
+        // [START topic_read_one]
         try
         {
             while (!readerCts.IsCancellationRequested)
@@ -169,7 +169,7 @@ async Task ReadOne(string topicName, bool commit)
     }
     else
     {
-        // [BEGIN topic_read_commit]
+        // [START topic_read_commit]
         try
         {
             while (!readerCts.IsCancellationRequested)
@@ -207,7 +207,7 @@ async Task ReadBatch(string topicName, bool commit)
     var logger = new ExampleLogger(readerCts, 4);
     if (!commit)
     {
-        // [BEGIN topic_read_batch]
+        // [START topic_read_batch]
         try
         {
             while (!readerCts.IsCancellationRequested)
@@ -227,7 +227,7 @@ async Task ReadBatch(string topicName, bool commit)
     }
     else
     {
-        // [BEGIN topic_read_batch_commit]
+        // [START topic_read_batch_commit]
         try
         {
             while (!readerCts.IsCancellationRequested)
