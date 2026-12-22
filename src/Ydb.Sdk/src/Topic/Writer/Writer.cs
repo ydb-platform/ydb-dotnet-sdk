@@ -581,12 +581,12 @@ internal class WriterSession : TopicSession<MessageFromClient, MessageFromServer
             Volatile.Write(ref _seqNum, currentSeqNum);
             await SendMessage(new MessageFromClient { WriteRequest = writeMessage }).ConfigureAwait(false);
         }
-        catch (Exception e)
+        catch (YdbException e)
         {
             Logger.LogError(e, "WriterSession[{SessionId}] have error on Write, last SeqNo={SeqNo}",
                 SessionId, Volatile.Read(ref _seqNum));
 
-            ReconnectSession(e is YdbException ydbException ? ydbException.Code : StatusCode.Unspecified);
+            ReconnectSession(e.Code);
         }
     }
 
@@ -678,11 +678,11 @@ internal class WriterSession : TopicSession<MessageFromClient, MessageFromServer
 
             Logger.LogInformation("WriterSession[{SessionId}]: ResponseStream is closed", SessionId);
         }
-        catch (Exception e)
+        catch (YdbException e)
         {
             Logger.LogError(e, "WriterSession[{SessionId}] have error on processing writeAck", SessionId);
 
-            ReconnectSession(e is YdbException ydbException ? ydbException.Code : StatusCode.Unspecified);
+            ReconnectSession(e.Code);
         }
         finally
         {
