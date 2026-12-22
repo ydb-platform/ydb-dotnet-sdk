@@ -102,24 +102,18 @@ public sealed class YdbConnection : DbConnection
     /// conflict, the transaction may be aborted by the server. This behavior is similar to
     /// <see cref="IsolationLevel.Snapshot"/> in ADO.NET.
     /// </remarks>
-    protected override YdbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
-    {
-        ThrowIfConnectionClosed();
-
-        return BeginTransaction(isolationLevel switch
+    protected override YdbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
+        BeginTransaction(isolationLevel switch
         {
             Serializable or Unspecified => TransactionMode.SerializableRw,
             Snapshot or RepeatableRead => TransactionMode.SnapshotRw,
             _ => throw new ArgumentException("Unsupported isolationLevel: " + isolationLevel)
         });
-    }
 
     public new YdbTransaction BeginTransaction(IsolationLevel isolationLevel) => BeginDbTransaction(isolationLevel);
 
     public YdbTransaction BeginTransaction(TransactionMode transactionMode = TransactionMode.SerializableRw)
     {
-        ThrowIfConnectionClosed();
-
         if (CurrentTransaction is { Completed: false })
         {
             throw new InvalidOperationException(
@@ -127,7 +121,13 @@ public sealed class YdbConnection : DbConnection
             );
         }
 
-        CurrentTransaction = new YdbTransaction(this, transactionMode);
+        if (Session is not PoolingSession session)
+        {
+            throw new YdbException(
+                "Transactions are not supported in implicit or retry mode. Check your connection settings.");
+        }
+
+        CurrentTransaction = new YdbTransaction(this, transactionMode, session);
 
         return CurrentTransaction;
     }
@@ -158,14 +158,7 @@ public sealed class YdbConnection : DbConnection
 
     public override void Open() => OpenAsync().GetAwaiter().GetResult();
 
-    internal YdbMetricsReporter MetricsReporter
-    {
-        get
-        {
-            ThrowIfConnectionClosed();
-            return _sessionSource!.MetricsReporter;
-        }
-    }
+    internal YdbMetricsReporter MetricsReporter => _sessionSource!.MetricsReporter;
 
     public override async Task OpenAsync(CancellationToken cancellationToken)
     {
@@ -302,7 +295,7 @@ public sealed class YdbConnection : DbConnection
 
     internal void ThrowIfConnectionClosed()
     {
-        if (State is ConnectionState.Closed or ConnectionState.Broken)
+        if (ConnectionState == ConnectionState.Closed)
         {
             throw new InvalidOperationException("Connection is closed");
         }
@@ -367,8 +360,6 @@ public sealed class YdbConnection : DbConnection
         IReadOnlyList<string> columns,
         CancellationToken cancellationToken = default)
     {
-        ThrowIfConnectionClosed();
-
         if (CurrentTransaction is { Completed: false })
             throw new InvalidOperationException("BulkUpsert cannot be used inside an active transaction.");
 

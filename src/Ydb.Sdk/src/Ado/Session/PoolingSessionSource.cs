@@ -362,7 +362,7 @@ internal enum SessionClosedReason
     PoolIdleTimeout,
     PoolGracefulShutdown,
     ClientTimeout,
-    ClientCancelled,
+    StreamCancelled,
     AttachClosed,
     TransportError,
     NodeShutdown,
@@ -378,7 +378,7 @@ internal static class SessionClosedReasonExtensions
         SessionClosedReason.PoolIdleTimeout => "pool_idle_timeout",
         SessionClosedReason.PoolGracefulShutdown => "pool_graceful_shutdown",
         SessionClosedReason.ClientTimeout => "client_timeout",
-        SessionClosedReason.ClientCancelled => "client_cancelled",
+        SessionClosedReason.StreamCancelled => "stream_cancelled",
         SessionClosedReason.AttachClosed => "attach_closed",
         SessionClosedReason.TransportError => "transport_error",
         SessionClosedReason.NodeShutdown => "node_shutdown",
@@ -417,12 +417,9 @@ internal abstract class PoolingSessionBase<T>(PoolingSessionSource<T> source) : 
         string query,
         Dictionary<string, TypedValue> parameters,
         GrpcRequestSettings settings,
-        TransactionControl? txControl
+        TransactionControl? txControl,
+        StatsMode statsMode = StatsMode.None
     );
-
-    public abstract Task CommitTransaction(string txId, Activity? dbActivity, CancellationToken cancellationToken);
-
-    public abstract Task RollbackTransaction(string txId, Activity? dbActivity, CancellationToken cancellationToken);
 
     public abstract void OnNotSuccessStatusCode(StatusCode code);
 

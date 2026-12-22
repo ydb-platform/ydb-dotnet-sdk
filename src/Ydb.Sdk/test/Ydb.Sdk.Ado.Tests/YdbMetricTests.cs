@@ -284,7 +284,8 @@ public class YdbMetricTests : TestBase
     [InlineData(StatusCode.SessionExpired, "bad_session")]
     [InlineData(StatusCode.SessionBusy, "session_busy")]
     [InlineData(StatusCode.ClientTransportTimeout, "client_timeout")]
-    [InlineData(StatusCode.ClientCancelled, "client_cancelled")]
+    [InlineData(StatusCode.StreamCancelled, "stream_cancelled")]
+    [InlineData(StatusCode.ClientTransportCancelled, "transport_error")]
     [InlineData(StatusCode.ClientTransportUnavailable, "transport_error")]
     [InlineData(StatusCode.ClientTransportResourceExhausted, "transport_error")]
     [InlineData(StatusCode.ClientTransportUnknown, "transport_error")]
@@ -426,10 +427,11 @@ public class YdbMetricTests : TestBase
     }
 
     [Theory]
-    [InlineData(false, "attach_closed")]
-    [InlineData(true, "transport_error")]
+    [InlineData(null, "attach_closed")]
+    [InlineData(StatusCode.ClientTransportUnavailable, "transport_error")]
+    [InlineData(StatusCode.ClientTransportCancelled, "transport_error")]
     public async Task SessionClosed_WhenActiveAttachStreamTerminates_ReportsReason(
-        bool transportError,
+        StatusCode? transportStatusCode,
         string reason)
     {
         var exportedItems = new List<Metric>();
@@ -456,10 +458,10 @@ public class YdbMetricTests : TestBase
             settings);
         var session = await source.OpenSession();
 
-        if (transportError)
+        if (transportStatusCode.HasValue)
         {
             lifecycleAttach.SetException(
-                new YdbException(StatusCode.ClientTransportUnavailable, "attach transport error"));
+                new YdbException(transportStatusCode.Value, "attach transport error"));
         }
         else
         {
@@ -512,9 +514,14 @@ public class YdbMetricTests : TestBase
     }
 
     [Theory]
-    [InlineData(Grpc.Core.StatusCode.DeadlineExceeded)]
-    [InlineData(Grpc.Core.StatusCode.Cancelled)]
-    public async Task SessionClosed_QueryTransportTimeout_ReportsReason(Grpc.Core.StatusCode grpcStatusCode)
+    [InlineData(Grpc.Core.StatusCode.DeadlineExceeded, StatusCode.ClientTransportTimeout, "client_timeout", false)]
+    [InlineData(Grpc.Core.StatusCode.Cancelled, StatusCode.ClientTransportCancelled, "transport_error", false)]
+    [InlineData(Grpc.Core.StatusCode.Unavailable, StatusCode.ClientTransportUnavailable, "attach_closed", true)]
+    public async Task SessionClosed_QueryTransportTimeout_ReportsReason(
+        Grpc.Core.StatusCode grpcStatusCode,
+        StatusCode expectedStatusCode,
+        string expectedReason,
+        bool attachClosesBeforeReader)
     {
         var exportedItems = new List<Metric>();
         using var meterProvider = CreateMeterProvider(exportedItems);
@@ -539,6 +546,20 @@ public class YdbMetricTests : TestBase
             .ThrowsAsync(new YdbException(new RpcException(new Status(grpcStatusCode, "query transport timeout"))));
 
         var driver = CreatePoolingDriver(attachStream.Object, queryStream.Object);
+        if (attachClosesBeforeReader)
+        {
+            driver.Setup(d => d.ServerStreamCall(
+                    QueryService.ExecuteQueryMethod,
+                    It.IsAny<ExecuteQueryRequest>(),
+                    It.IsAny<GrpcRequestSettings>()))
+                .Returns(async () =>
+                {
+                    lifecycleAttach.SetResult(false);
+                    await attachDisposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    return queryStream.Object;
+                });
+        }
+
         await using var source = new PoolingSessionSource<PoolingSession>(
             new PoolingSessionFactory(driver.Object, settings),
             settings);
@@ -550,16 +571,17 @@ public class YdbMetricTests : TestBase
 
             var exception = await Assert.ThrowsAsync<YdbException>(() =>
                 new YdbCommand("SELECT 1", connection).ExecuteReaderAsync());
-            Assert.Equal(StatusCode.ClientTransportTimeout, exception.Code);
+            Assert.Equal(expectedStatusCode, exception.Code);
 
             Assert.Equal(ConnectionState.Broken, connection.State);
 
-            lifecycleAttach.SetResult(false);
+            if (!attachClosesBeforeReader)
+                lifecycleAttach.SetResult(false);
             await attachDisposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await connection.CloseAsync();
 
             meterProvider.ForceFlush();
-            AssertSessionClosed(exportedItems, settings, "client_timeout");
+            AssertSessionClosed(exportedItems, settings, expectedReason);
         }
         finally
         {
@@ -619,12 +641,9 @@ public class YdbMetricTests : TestBase
             await connection.CloseAsync();
 
             meterProvider.ForceFlush();
-            AssertSessionClosed(exportedItems, settings, "client_cancelled");
+            AssertSessionClosed(exportedItems, settings, "stream_cancelled");
 
-            var operationFailed = GetMetric(exportedItems, "ydb.client.operation.failed");
-            var point = GetOperationFailedPoint(
-                operationFailed.GetMetricPoints(), settings, "ExecuteQuery", "ClientCancelled");
-            Assert.Equal(1, point.GetSumLong());
+            Assert.DoesNotContain(exportedItems, metric => metric.Name == "ydb.client.operation.failed");
         }
         finally
         {
@@ -749,6 +768,24 @@ public class YdbMetricTests : TestBase
         var minPoint = GetPoolPoints(min.GetMetricPoints(), settings.PoolName!).Single();
         Assert.Equal(2, minPoint.GetGaugeLastValueLong());
         Assert.Equal(settings.PoolName, ToDictionary(minPoint.Tags)["ydb.query.session.pool.name"]);
+    }
+
+    [Fact]
+    public async Task PoolName_WhenNotSet_UsesConnectionStringWithoutPassword()
+    {
+        var exportedItems = new List<Metric>();
+        using var meterProvider = CreateMeterProvider(exportedItems);
+
+        var poolName = new YdbConnectionStringBuilder(TestUtils.ConnectionString) { MaxPoolSize = 3 }.ConnectionString;
+        var settings = new YdbConnectionStringBuilder(poolName) { Password = "secret-password" };
+
+        await using var dataSource = new YdbDataSource(settings);
+        await using var _ = await dataSource.OpenConnectionAsync();
+
+        meterProvider.ForceFlush();
+
+        var max = GetMetric(exportedItems, "ydb.query.session.max");
+        Assert.Equal(3, GetPoolPoints(max.GetMetricPoints(), poolName).Single().GetGaugeLastValueLong());
     }
 
     [Fact]

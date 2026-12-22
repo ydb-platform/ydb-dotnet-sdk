@@ -58,16 +58,13 @@ internal class Reader<TValue> : IReader<TValue>, IReaderMetricsSource
         _ = Initialize();
     }
 
-    long IReaderMetricsSource.PartitionSessionCount =>
-        Volatile.Read(ref _currentReaderSession)?.PartitionSessionCount ?? 0;
+    IEnumerable<PartitionSession> IReaderMetricsSource.PartitionSessions =>
+        Volatile.Read(ref _currentReaderSession)?.PartitionSessions ?? [];
 
     double IReaderMetricsSource.LocalBufferMessageAgeMax =>
         _receivedMessagesChannel.Reader.TryPeek(out var batch) && batch.ReceivedTimestamp > 0
             ? Stopwatch.GetElapsedTime(batch.ReceivedTimestamp).TotalSeconds
             : 0;
-
-    long IReaderMetricsSource.CommitOffsetLagMax =>
-        Volatile.Read(ref _currentReaderSession)?.CommitOffsetLagMax ?? 0;
 
     public async ValueTask<Message<TValue>> ReadAsync(CancellationToken cancellationToken = default)
     {
@@ -345,21 +342,7 @@ internal class ReaderSession<TValue> : TopicSession<MessageFromClient, MessageFr
         _runProcessingStreamRequest = RunProcessingStreamRequest();
     }
 
-    internal long PartitionSessionCount => _partitionSessions.Count;
-
-    internal long CommitOffsetLagMax
-    {
-        get
-        {
-            var max = 0L;
-            foreach (var (_, partitionSession) in _partitionSessions)
-            {
-                max = Math.Max(max, partitionSession.CommitOffsetLag);
-            }
-
-            return max;
-        }
-    }
+    internal IEnumerable<PartitionSession> PartitionSessions => _partitionSessions.Values;
 
     private async Task RunProcessingStreamResponse()
     {
@@ -441,9 +424,7 @@ internal class ReaderSession<TValue> : TopicSession<MessageFromClient, MessageFr
         }
     }
 
-    // Avoid using 'async' for method with the 'void' return type or catch all exceptions in it:
-    // any exceptions unhandled by the method might lead to the process crash
-    internal async Task TryReadRequestBytes(long bytes)
+    internal void TryReadRequestBytes(long bytes)
     {
         var readRequestBytes = Interlocked.Add(ref _readRequestBytes, bytes);
 
@@ -452,12 +433,11 @@ internal class ReaderSession<TValue> : TopicSession<MessageFromClient, MessageFr
             return;
         }
 
-        if (Interlocked.CompareExchange(ref _readRequestBytes, 0, readRequestBytes) == readRequestBytes)
+        // TryWrite instead of WriteAsync: the channel is unbounded, and a closed session must not throw here
+        if (Interlocked.CompareExchange(ref _readRequestBytes, 0, readRequestBytes) == readRequestBytes &&
+            _channelFromClientMessageSending.Writer.TryWrite(new MessageFromClient
+                { ReadRequest = new StreamReadMessage.Types.ReadRequest { BytesSize = readRequestBytes } }))
         {
-            await _channelFromClientMessageSending.Writer
-                .WriteAsync(new MessageFromClient
-                    { ReadRequest = new StreamReadMessage.Types.ReadRequest { BytesSize = readRequestBytes } })
-                .ConfigureAwait(false);
             _metrics.ReportCreditBalanceBytes(readRequestBytes);
         }
     }
@@ -614,30 +594,20 @@ internal class ReaderSession<TValue> : TopicSession<MessageFromClient, MessageFr
 
             if (_partitionSessions.TryGetValue(partitionSessionId, out var partitionSession))
             {
-                var batchCount = partition.Batches.Count;
-                var batches = partition.Batches;
+                await _channelWriter.WriteAsync(
+                    new InternalBatchMessages<TValue>(
+                        partition.Batches,
+                        partitionSession,
+                        this,
+                        approximatelyPartitionBytesSize,
+                        _deserializer,
+                        receivedTimestamp
+                    )
+                ).ConfigureAwait(false);
 
-                for (var batchIndex = 0; batchIndex < batchCount; batchIndex++)
-                {
-                    var batch = batches[batchIndex];
-                    await _channelWriter.WriteAsync(
-                        new InternalBatchMessages<TValue>(
-                            batch,
-                            partitionSession,
-                            this,
-                            Utils.CalculateApproximatelyBytesSize(
-                                bytesSize: approximatelyPartitionBytesSize,
-                                countParts: batchCount,
-                                currentIndex: batchIndex
-                            ),
-                            _deserializer,
-                            receivedTimestamp
-                        )
-                    ).ConfigureAwait(false);
-
-                    _metrics.ReportLocalBufferMessages(batch.MessageData.Count);
-                    _metrics.ReportReceived(batch.MessageData.Count, partitionSession.TopicPath);
-                }
+                var messageCount = partition.Batches.Sum(batch => batch.MessageData.Count);
+                _metrics.ReportLocalBufferMessages(messageCount);
+                _metrics.ReportReceived(messageCount, partitionSession.TopicPath);
             }
             else
             {
@@ -645,6 +615,7 @@ internal class ReaderSession<TValue> : TopicSession<MessageFromClient, MessageFr
                     "ReaderSession[{SessionId}]: received PartitionData for unknown(closed?) " +
                     "PartitionSession[{PartitionSessionId}], all messages were skipped!",
                     SessionId, partitionSessionId);
+                TryReadRequestBytes(approximatelyPartitionBytesSize);
             }
         }
     }

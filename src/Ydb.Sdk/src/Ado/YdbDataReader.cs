@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Text.Json;
@@ -19,7 +21,7 @@ namespace Ydb.Sdk.Ado;
 /// The reader is optimized for YDB-specific data types and provides access to YDB-specific functionality.
 /// </remarks>
 // ReSharper disable once SwitchExpressionHandlesSomeKnownEnumValuesWithExceptionInDefault
-public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord>
+public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord>, IDbColumnSchemaGenerator
 {
     private const string OperationName = "ExecuteQuery";
 
@@ -34,6 +36,19 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
     private int _currentRowIndex = -1;
     private long _resultSetIndex = -1;
     private ResultSet? _currentResultSet;
+
+    /// <summary>
+    /// Gets the query statistics received for this execution, or null when none have been received.
+    /// </summary>
+    public YdbQueryStats? QueryStats { get; private set; }
+
+    /// <summary>
+    /// Gets the query snapshot timestamp, if returned by the server.
+    /// </summary>
+    /// <remarks>
+    /// This is database time, not wall-clock time. Values from different databases must not be compared.
+    /// </remarks>
+    public YdbVirtualTimestamp? SnapshotTimestamp { get; private set; }
 
     private interface IMetadata
     {
@@ -55,7 +70,7 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
         _ => throw new InvalidOperationException("No row is available")
     };
 
-    private IReadOnlyList<Ydb.Value> CurrentRow => CurrentResultSet.Rows[_currentRowIndex].Items;
+    private RepeatedField<Ydb.Value> CurrentRow => CurrentResultSet.Rows[_currentRowIndex].Items;
     private int RowsCount => ReaderMetadata.RowsCount;
 
     private enum State
@@ -602,10 +617,23 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
     /// <param name="name">The name of the column.</param>
     /// <returns>The zero-based column ordinal.</returns>
     /// <exception cref="IndexOutOfRangeException">Thrown when the column name is not found.</exception>
-    public override int GetOrdinal(string name) =>
-        ReaderMetadata.ColumnNameToOrdinal.TryGetValue(name, out var ordinal)
-            ? ordinal
-            : throw new IndexOutOfRangeException($"Field not found in row: {name}");
+    public override int GetOrdinal(string name)
+    {
+        if (ReaderMetadata.ColumnNameToOrdinal.TryGetValue(name, out var ordinal))
+        {
+            return ordinal;
+        }
+
+        for (var i = 0; i < ReaderMetadata.FieldCount; i++)
+        {
+            if (string.Equals(ReaderMetadata.GetColumn(i).Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        throw new IndexOutOfRangeException($"Field not found in row: {name}");
+    }
 
     /// <summary>
     /// Gets the value of the specified column as a string.
@@ -700,7 +728,9 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
     /// <summary>
     /// Gets the number of rows changed, inserted, or deleted by execution of the SQL statement.
     /// </summary>
-    /// <remarks>For YDB, this always returns -1 as the number of affected records is not available.</remarks>
+    /// <remarks>
+    /// For YDB, this always returns -1 as the number of affected records is not available.
+    /// </remarks>
     public override int RecordsAffected => -1;
 
     /// <summary>
@@ -851,15 +881,16 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
             return;
         }
 
-        _metricsReporter.ReportOperationFailed(StatusCode.ClientCancelled, OperationName);
-        _connection.OnNotSuccessStatusCode(StatusCode.ClientCancelled);
+        _connection.OnNotSuccessStatusCode(StatusCode.StreamCancelled);
         _stream.Dispose();
 
         if (_ydbTransaction != null)
         {
             _ydbTransaction.Failed = true;
+            _metricsReporter.ReportOperationFailed(StatusCode.StreamCancelled, OperationName);
 
-            throw new YdbException("YdbDataReader was closed during transaction execution. Transaction is broken!");
+            throw new YdbException(StatusCode.StreamCancelled,
+                "YdbDataReader was closed during transaction execution. Transaction is broken!");
         }
     }
 
@@ -894,6 +925,96 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
 
     private Type GetColumnType(int ordinal) => ReaderMetadata.GetColumn(ordinal).Type;
 
+    /// <summary>
+    /// Returns schema information for the columns in the current result set.
+    /// </summary>
+    public ReadOnlyCollection<YdbDbColumn> GetColumnSchema()
+    {
+        var columns = new YdbDbColumn[FieldCount];
+        for (var i = 0; i < columns.Length; i++)
+        {
+            columns[i] = new YdbDbColumn(i, GetName(i), GetFieldType(i), GetDataTypeName(i), GetColumnType(i));
+        }
+
+        return new ReadOnlyCollection<YdbDbColumn>(columns);
+    }
+
+    ReadOnlyCollection<DbColumn> IDbColumnSchemaGenerator.GetColumnSchema() =>
+        new(GetColumnSchema().ToArray<DbColumn>());
+
+    /// <summary>
+    /// Returns a <see cref="DataTable"/> that describes the column metadata of the current result set.
+    /// </summary>
+    public override DataTable? GetSchemaTable()
+    {
+        if (FieldCount == 0)
+        {
+            return null;
+        }
+
+        var table = new DataTable("SchemaTable");
+
+        table.Columns.Add("ColumnName", typeof(string));
+        table.Columns.Add("ColumnOrdinal", typeof(int));
+        table.Columns.Add("ColumnSize", typeof(int));
+        table.Columns.Add("NumericPrecision", typeof(int));
+        table.Columns.Add("NumericScale", typeof(int));
+        table.Columns.Add("IsUnique", typeof(bool));
+        table.Columns.Add("IsKey", typeof(bool));
+        table.Columns.Add("BaseServerName", typeof(string));
+        table.Columns.Add("BaseCatalogName", typeof(string));
+        table.Columns.Add("BaseColumnName", typeof(string));
+        table.Columns.Add("BaseSchemaName", typeof(string));
+        table.Columns.Add("BaseTableName", typeof(string));
+        table.Columns.Add("DataType", typeof(System.Type));
+        table.Columns.Add("AllowDBNull", typeof(bool));
+        table.Columns.Add("ProviderType", typeof(int));
+        table.Columns.Add("IsAliased", typeof(bool));
+        table.Columns.Add("IsExpression", typeof(bool));
+        table.Columns.Add("IsIdentity", typeof(bool));
+        table.Columns.Add("IsAutoIncrement", typeof(bool));
+        table.Columns.Add("IsRowVersion", typeof(bool));
+        table.Columns.Add("IsHidden", typeof(bool));
+        table.Columns.Add("IsLong", typeof(bool));
+        table.Columns.Add("IsReadOnly", typeof(bool));
+        table.Columns.Add("ProviderSpecificDataType", typeof(System.Type));
+        table.Columns.Add("DataTypeName", typeof(string));
+
+        foreach (var column in GetColumnSchema())
+        {
+            var row = table.NewRow();
+
+            row["ColumnName"] = column.ColumnName;
+            row["ColumnOrdinal"] = column.ColumnOrdinal ?? -1;
+            row["ColumnSize"] = column.ColumnSize ?? -1;
+            row["NumericPrecision"] = column.NumericPrecision ?? 0;
+            row["NumericScale"] = column.NumericScale ?? 0;
+            row["IsUnique"] = column.IsUnique == true;
+            row["IsKey"] = column.IsKey == true;
+            row["BaseServerName"] = "";
+            row["BaseCatalogName"] = column.BaseCatalogName;
+            row["BaseColumnName"] = column.BaseColumnName;
+            row["BaseSchemaName"] = column.BaseSchemaName;
+            row["BaseTableName"] = column.BaseTableName;
+            row["DataType"] = column.DataType;
+            row["AllowDBNull"] = (object?)column.AllowDBNull ?? DBNull.Value;
+            row["ProviderType"] = (object?)column.YdbDbType ?? DBNull.Value;
+            row["IsAliased"] = column.IsAliased == true;
+            row["IsExpression"] = column.IsExpression == true;
+            row["IsIdentity"] = column.IsIdentity == true;
+            row["IsAutoIncrement"] = column.IsAutoIncrement == true;
+            row["IsRowVersion"] = false;
+            row["IsHidden"] = column.IsHidden == true;
+            row["IsLong"] = column.IsLong == true;
+            row["IsReadOnly"] = column.IsReadOnly == true;
+            row["DataTypeName"] = column.DataTypeName;
+
+            table.Rows.Add(row);
+        }
+
+        return table;
+    }
+
     private Ydb.Value GetPrimitiveValue(Type.Types.PrimitiveTypeId primitiveTypeId, int ordinal)
     {
         var type = UnwrapColumnType(ordinal);
@@ -919,6 +1040,21 @@ public sealed class YdbDataReader : DbDataReader, IAsyncEnumerable<YdbDataRecord
             }
 
             var part = _stream.Current;
+
+            if (part.SnapshotTimestamp is not null)
+            {
+                SnapshotTimestamp ??= new YdbVirtualTimestamp(part.SnapshotTimestamp);
+            }
+
+            if (part.ExecStats is not null)
+            {
+                QueryStats ??= new YdbQueryStats(part.ExecStats);
+            }
+
+            if (_ydbTransaction is not null && part.CommitTimestamp is not null)
+            {
+                _ydbTransaction.CommitTimestamp ??= new YdbVirtualTimestamp(part.CommitTimestamp);
+            }
 
             _issueMessagesInStream.AddRange(part.Issues);
 

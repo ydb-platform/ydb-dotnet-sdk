@@ -1,3 +1,32 @@
+- Fixed ordered child collection pages with inverse references, preserving per-parent limits, offsets and empty collections.
+- Fixed grouping by scalar primary-key lookups, preserving missing matches, null labels and duplicate source rows.
+- Fixed grouped collections after optional references, preserving parent keys, duplicate counts and empty collections.
+- Fixed correlated collection projections after optional references, preserving null values for unmatched `DefaultIfEmpty` rows.
+- Fixed grouped LINQ aggregates preserving distinct inputs and per-group filters, including nullable distinct counts and Int64 average inputs.
+- Fixed grouped LINQ `Min` preserving filters within each group and null results for empty filtered inputs.
+- Fixed grouped LINQ `Count(predicate)` preserving filters within each group.
+- Fixed LINQ `DefaultIfEmpty` without a group join, preserving empty results, null values and duplicate rows.
+- Fixed grouped LINQ projections counting a primary-key lookup by the group key, preserving null groups, missing matches and duplicate source rows.
+- Fixed grouped LINQ `Max` projections over optional navigations, preserving nullable group keys, row counts and enclosing left joins.
+- Fixed navigation-based LINQ grouping with `Min` filters and `Count` projections, preserving nullable group keys, duplicate rows, enclosing left joins and pagination ordered by projected keys.
+- Fixed LINQ inner joins with nullable composite keys and additional filters, including OR conditions, preserving duplicate matches and enclosing left joins.
+- Added server-side LINQ `TimeOnly.AddMinutes` translation for tick-backed values, preserving ticks and wrapping across midnight.
+- Added server-side LINQ `TimeOnly.AddHours` translation for tick-backed values, preserving ticks and wrapping across midnight.
+- Added server-side LINQ `DateOnly.ToDateTime` translation for dates and tick-backed `TimeOnly` values.
+- Fixed LINQ `DateTime.Date` preserving date/time column types and pre-epoch dates for extended-range columns.
+- Fixed LINQ `DateTime.AddDays`, `AddHours`, `AddMinutes` and `AddSeconds` translation, including fractional values for `Timestamp` and `Timestamp64`.
+- Fixed LINQ `DateTime.AddYears` and `AddMonths` preserving timestamp types and time components, including pre-epoch `Timestamp64` values.
+- Added server-side LINQ `DateTime.TimeOfDay` translation for basic and extended-range date/time columns.
+- Added server-side LINQ `DateOnly.FromDayNumber` translation across the CLR date range.
+- Added server-side LINQ `DateOnly.DayNumber` translation for `Date` and `Date32` columns.
+- Added server-side LINQ `DateOnly.FromDateTime` translation, preserving pre-epoch dates for extended-range date/time columns.
+- Fixed LINQ `DateOnly.AddYears`, `AddMonths` and `AddDays` translation for `Date` and `Date32` columns.
+- Fixed LINQ `DateTime.DayOfWeek` and `DateOnly.DayOfWeek` returning `7` instead of `0` for Sunday.
+- Added server-side LINQ `FirstOrDefault` and `LastOrDefault` on strings. Materialization preserves null, empty-string and UTF-16 character semantics; SQL comparisons use YDB `Utf8` text semantics.
+- Fixed literal wildcard matching in constant and parameterized LINQ `Contains`, `StartsWith` and `EndsWith`, and preserved backslashes and null characters in generated string literals.
+- Fixed LINQ `Contains` with column-based patterns on `Utf8` strings.
+- Fixed LINQ `StartsWith` and `EndsWith` with column-based patterns on `Utf8` strings.
+- Fixed parameterized `EF.Functions.ILike` returning no matches or being evaluated on the client on EF Core 9 and 10.
 - Added string concatenation support in LINQ (`||` in YQL).
 - Fixed LINQ `Skip`/`Take` pagination: default `LIMIT` for offset-only queries uses `int.MaxValue` instead of `ulong.MaxValue`.
 - Fixed correlated `ExecuteDelete` queries by generating YDB `DELETE ON` from the original join selection.

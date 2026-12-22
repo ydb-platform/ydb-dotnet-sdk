@@ -1,3 +1,51 @@
+## v0.38.2
+
+- Feat ADO.NET: `YdbDataReader` supports `GetColumnSchema()` and `GetSchemaTable()`.
+- Feat Discovery: endpoint discovery uses long polling when the server supports it, so topology changes are applied without
+  waiting for the next periodic discovery.
+- Dev: updated Ydb.Protos to 1.4.2.
+
+## v0.38.1
+
+- Fix ADO.NET: the default `ydb.query.session.pool.name` metric attribute no longer contains the password from the
+  connection string.
+- Fix Topic Reader: return the read budget of buffered messages dropped after their partition session stops, so the
+  reader no longer stalls forever after repeated partition rebalances.
+- Fix Topic Reader: `CommitAsync` called at the moment the server stops the partition session no longer hangs forever;
+  it fails with `ReaderException` like any commit to a stopped partition session.
+
+## v0.38.0
+
+- Fix ADO.NET: connection validation rejects only explicitly closed connections and lets operations
+  on broken sessions follow normal execution without reopening them.
+- Feat Topic Reader metrics: add the `topic` attribute to `ydb.topic.reader.commit_offset.lag.max`, reporting the maximum
+  commit offset gap per topic.
+- Feat Topic Reader metrics: add the `topic` attribute to `ydb.topic.reader.partition_session.count`.
+- Fix ADO.NET: `YdbTransaction.Release` and `ReleaseAsync` throw `NotSupportedException`, like `Save` and
+  `Rollback(string)`, since `SupportsSavepoints` is false; they used to report success.
+- **Breaking Change** ADO.NET: `YdbParameter.ParameterName` returns the name as it was set (`name`, `@name` or `$name`)
+  instead of rewriting it to `$name`; the parameter is still bound as `$name`, and `YdbParameterCollection.IndexOf` and
+  `Contains` find it by any of the three forms.
+- Fix ADO.NET: `YdbDataReader.GetOrdinal` falls back to a case-insensitive match when no column name matches exactly,
+  as `IDataRecord.GetOrdinal` specifies; it used to throw `IndexOutOfRangeException`.
+- **Breaking Change** ADO.NET: renamed `StatusCode.ClientCancelled` to `StatusCode.StreamCancelled` for closing an
+  unfinished query stream; this status is never retried. Renamed the corresponding `ydb.query.session.closed` reason
+  from `client_cancelled` to `stream_cancelled`.
+- Fix ADO.NET/EF Core retries: gRPC `CANCELLED` now maps to `StatusCode.ClientTransportCancelled` and is retried only
+  for idempotent operations within the configured attempt and backoff limits. It retires the session with reason
+  `transport_error`.
+- Fix ADO.NET: a non-throwing close of an unfinished query reader no longer reports `ydb.client.operation.failed`.
+  Closing an unfinished stream in an active transaction throws `YdbException` with `StatusCode.StreamCancelled`.
+- Feat ADO.NET: support `TransactionMode.StrictSerializableRw` and optional virtual
+  commit timestamps through `YdbTransaction`, including successful `CommitAsync`.
+- Feat ADO.NET: configure query statistics with the ADO `StatsMode` enum and read
+  `YdbDataReader.QueryStats`. The reader also exposes an optional `SnapshotTimestamp`.
+
+## v0.37.0
+
+- Fix ADO.NET: `GetSchema("Columns")` and `GetSchema("TablesWithStats")` no longer fail with `SchemeError` when a listed table is dropped concurrently; such a table is left out of the result ([#687](https://github.com/ydb-platform/ydb-dotnet-sdk/issues/687)).
+- Fix Topic Reader: merge batches from different producers into one batch per partition.
+- **Breaking Change**: removed `BatchMessages.ProducerId`; use `Message.ProducerId`.
 - Dev: bumped the metrics observability-chain minor version in `x-ydb-sdk-build-info` from
   `ydb-sdk-metrics/0.2.0` to `ydb-sdk-metrics/0.3.0`.
 

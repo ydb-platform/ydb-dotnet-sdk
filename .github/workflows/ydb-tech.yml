@@ -3,7 +3,7 @@ name: ydb.tech examples
 on:
   pull_request:
   push:
-    branches: [main, docs/topic-snippets]
+    branches: [main]
 
 concurrency:
   group: ydb-tech-examples-${{ github.head_ref || github.ref_name }}
