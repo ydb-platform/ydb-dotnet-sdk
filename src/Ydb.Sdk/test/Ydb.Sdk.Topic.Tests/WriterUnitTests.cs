@@ -4,6 +4,7 @@ using Moq.Language;
 using Xunit;
 using Ydb.Issue;
 using Ydb.Sdk.Ado;
+using Ydb.Sdk.Auth;
 using Ydb.Sdk.Topic.Writer;
 using Ydb.Topic;
 using Range = Moq.Range;
@@ -1051,6 +1052,76 @@ public class WriterUnitTests
 
         // idempotent
         await writer.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task WriteAsync_WhenCredentialsProviderFailsOnce_ReconnectsAndDeliversMessages()
+    {
+        var credentialsProvider = new Mock<ICredentialsProvider>();
+        credentialsProvider.SetupSequence(provider => provider.GetAuthInfoAsync())
+            .ReturnsAsync("token")
+            .ThrowsAsync(new HttpRequestException("IAM is unavailable"))
+            .ReturnsAsync("token")
+            .ReturnsAsync("token")
+            .ReturnsAsync("token");
+        var authStream = new BidirectionalStream<FromClient, StreamWriteMessage.Types.FromServer>(
+            null!, _ => { }, credentialsProvider.Object);
+        _mockStream.Setup(stream => stream.AuthToken()).Returns(() => authStream.AuthToken());
+
+        var firstSent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondSent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockStream.Setup(stream => stream.Write(It.IsAny<FromClient>())).Returns((FromClient message) =>
+        {
+            if (message.WriteRequest != null)
+            {
+                (message.WriteRequest.Messages[0].SeqNo == 1 ? firstSent : secondSent).SetResult(true);
+            }
+
+            return Task.CompletedTask;
+        });
+        _mockStream.SetupSequence(stream => stream.MoveNextAsync())
+            .ReturnsAsync(true)
+            .Returns(_lastMoveNext)
+            .ReturnsAsync(true)
+            .Returns(firstSent.Task)
+            .Returns(secondSent.Task)
+            .Returns(_lastMoveNext);
+        var initResponse = new StreamWriteMessage.Types.FromServer
+        {
+            InitResponse = new StreamWriteMessage.Types.InitResponse { SessionId = "SessionId" },
+            Status = StatusIds.Types.StatusCode.Success
+        };
+        _mockStream.SetupSequence(stream => stream.Current)
+            .Returns(initResponse)
+            .Returns(initResponse)
+            .Returns(Ack(1))
+            .Returns(Ack(2));
+
+        await using var writer = new WriterBuilder<int>(_driverFactoryMock, "/topic-credentials").Build();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, (await writer.WriteAsync(100, timeout.Token)).SeqNo);
+        Assert.Equal(2, (await writer.WriteAsync(200, timeout.Token)).SeqNo);
+        return;
+
+        static StreamWriteMessage.Types.FromServer Ack(long seqNo)
+        {
+            return new StreamWriteMessage.Types.FromServer
+            {
+                WriteResponse = new StreamWriteMessage.Types.WriteResponse
+                {
+                    Acks =
+                    {
+                        new StreamWriteMessage.Types.WriteResponse.Types.WriteAck
+                        {
+                            SeqNo = seqNo,
+                            Written = new StreamWriteMessage.Types.WriteResponse.Types.WriteAck.Types.Written()
+                        }
+                    }
+                },
+                Status = StatusIds.Types.StatusCode.Success
+            };
+        }
     }
 
     private ISetupSequentialResult<StreamWriteMessage.Types.FromServer> SetupReadOneWriteAckMessage() =>
