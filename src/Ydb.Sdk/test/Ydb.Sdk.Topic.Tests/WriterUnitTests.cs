@@ -1104,21 +1104,24 @@ public class WriterUnitTests
         Assert.Equal(2, (await writer.WriteAsync(200, timeout.Token)).SeqNo);
         return;
 
-        static StreamWriteMessage.Types.FromServer Ack(long seqNo) => new()
+        static StreamWriteMessage.Types.FromServer Ack(long seqNo)
         {
-            WriteResponse = new StreamWriteMessage.Types.WriteResponse
+            return new StreamWriteMessage.Types.FromServer
             {
-                Acks =
+                WriteResponse = new StreamWriteMessage.Types.WriteResponse
                 {
-                    new StreamWriteMessage.Types.WriteResponse.Types.WriteAck
+                    Acks =
                     {
-                        SeqNo = seqNo,
-                        Written = new StreamWriteMessage.Types.WriteResponse.Types.WriteAck.Types.Written()
+                        new StreamWriteMessage.Types.WriteResponse.Types.WriteAck
+                        {
+                            SeqNo = seqNo,
+                            Written = new StreamWriteMessage.Types.WriteResponse.Types.WriteAck.Types.Written()
+                        }
                     }
-                }
-            },
-            Status = StatusIds.Types.StatusCode.Success
-        };
+                },
+                Status = StatusIds.Types.StatusCode.Success
+            };
+        }
     }
 
     private ISetupSequentialResult<StreamWriteMessage.Types.FromServer> SetupReadOneWriteAckMessage() =>
