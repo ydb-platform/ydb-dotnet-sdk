@@ -684,6 +684,10 @@ internal class WriterSession : TopicSession<MessageFromClient, MessageFromServer
 
             ReconnectSession(e.Code);
         }
+        catch (Exception e)
+        {
+            Logger.LogError(e, "WriterSession[{SessionId}] have error on processing writeAck", SessionId);
+        }
         finally
         {
             ReconnectSession();

@@ -491,9 +491,19 @@ internal class BidirectionalStream<TRequest, TResponse> : IBidirectionalStream<T
 
     public TResponse Current => _stream.ResponseStream.Current;
 
-    public async ValueTask<string?> AuthToken() => _credentialsProvider != null
-        ? await _credentialsProvider.GetAuthInfoAsync().ConfigureAwait(false)
-        : null;
+    public async ValueTask<string?> AuthToken()
+    {
+        try
+        {
+            return _credentialsProvider != null
+                ? await _credentialsProvider.GetAuthInfoAsync().ConfigureAwait(false)
+                : null;
+        }
+        catch (Exception e) when (e is not YdbException)
+        {
+            throw new YdbException(StatusCode.ClientTransportUnknown, "Failed to get auth token", e);
+        }
+    }
 
     public async Task RequestStreamComplete()
     {
